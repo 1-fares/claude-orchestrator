@@ -579,6 +579,16 @@ scan_once() {
           _wallf="$health_dir/$name.usage-wall"
           rm -f "$_wallf" 2>/dev/null || true
           _wall="$(usage_wall_reset "$wid" 2>/dev/null)" || _wall=""
+          # Claude Code writes the refused call that names the reset a few seconds after the dialog
+          # shows (measured on a live run: dialog seen at :23, record written at :26). A single read
+          # here came back empty, a two-day wall was taken for a near one, and the role got a typed
+          # retry every USAGE_RETRY_SEC for two days instead of one every USAGE_WALL_PROBE_SEC.
+          # Read again every 2 s for up to USAGE_WALL_READ_WAIT s before taking the wall as near.
+          _wwait=0
+          while [ -z "$_wall" ] && [ "$_wwait" -lt "${USAGE_WALL_READ_WAIT:-6}" ]; do
+            sleep 2 200>&-; _wwait=$((_wwait + 2))
+            _wall="$(usage_wall_reset "$wid" 2>/dev/null)" || _wall=""
+          done
           _wkind="${_wall%% *}"; _wreset="${_wall##* }"
           [ -n "$_wall" ] || { _wkind=""; _wreset=0; }
           case "$_wreset" in ''|*[!0-9]*) _wreset=0 ;; esac

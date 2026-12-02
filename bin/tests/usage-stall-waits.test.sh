@@ -75,7 +75,7 @@ run_once() {
   # NTFY_URL non-empty on purpose: team-env.sh's ${NTFY_URL:-...} treats empty as unset.
   # TEAM_DIR unset: team-env refuses to override a pre-set one (the live run dir in an
   # interactive shell, a scratch dir under tests-run); the run dir comes from RID only.
-  env -u TEAM_DIR PATH="$FAKEBIN:$PATH" TEAM_RUN_ID="$RID" USAGE_RETRY_SEC="$CADENCE" \
+  env -u TEAM_DIR PATH="$FAKEBIN:$PATH" TEAM_RUN_ID="$RID" USAGE_RETRY_SEC="$CADENCE" USAGE_WALL_READ_WAIT=0 \
     NOTIFY_SINK="$SINK" NOTIFY_LOG="$SINK.log" NOTIFY_STATE_DIR="$SINK.state" WATCH_ALERT_SINK=/dev/null NTFY_URL='http://127.0.0.1:9/lsb-blackhole' \
     timeout "${SCAN_TIMEOUT:-180}" bash "${WATCHDOG:-$repo/bin/api-watchdog.sh}" --once >/dev/null 2>&1 || true
 }
@@ -175,14 +175,17 @@ hf="$TD/health/testrole.json"; af="$TD/audit/api-watchdog/testrole.log"
 SESSD="$(mktemp -d)"; PROJD="$(mktemp -d)"; trap 'rm -rf "$TD" "$FAKEBIN" "$PANEFILE" "$SENDLOG" "$SINK" "$SINK".* "$SESSD" "$PROJD" "${PANE_USAGE:-}" "${PANE_CREDITS:-}"' EXIT
 FAKE_PANE_PID=4242; SID=aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee
 printf '{"sessionId": "%s", "cwd": "%s"}\n' "$SID" "$HOME/project" > "$SESSD/$FAKE_PANE_PID.json"
-wall_once() { # wall_once <resetsAt-epoch>
+wall_record() { # wall_record <resetsAt-epoch>: the refused call Claude Code writes to the transcript
   printf '{"type":"user","isApiErrorMessage":true,"apiErrorStatus":429,"quotaLimits":{"status":"rejected","resetsAt":%s,"rateLimitType":"seven_day"}}\n' "$1" > "$PROJD/$SID.jsonl"
-  env -u TEAM_DIR PATH="$FAKEBIN:$PATH" TEAM_RUN_ID="$RID" USAGE_RETRY_SEC="$CADENCE" \
+}
+wall_scan() {
+  env -u TEAM_DIR PATH="$FAKEBIN:$PATH" TEAM_RUN_ID="$RID" USAGE_RETRY_SEC="$CADENCE" USAGE_WALL_READ_WAIT="${READ_WAIT:-0}" \
     USAGE_WALL_PROBE_SEC=86400 USAGE_WALL_PAGE_SEC=7200 \
     FAKE_PANE_PID="$FAKE_PANE_PID" WATCHDOG_SESSIONS_DIR="$SESSD" COMPACT_PROJECT_DIR="$PROJD" \
     NOTIFY_SINK="$SINK" NOTIFY_LOG="$SINK.log" NOTIFY_STATE_DIR="$SINK.state" WATCH_ALERT_SINK=/dev/null NTFY_URL='http://127.0.0.1:9/lsb-blackhole' \
     timeout "${SCAN_TIMEOUT:-180}" bash "${WATCHDOG:-$repo/bin/api-watchdog.sh}" --once >/dev/null 2>&1 || true
 }
+wall_once() { wall_record "$1"; wall_scan; } # wall_once <resetsAt-epoch>
 echo "$label: reset two days out"
 wall_once "$(( $(date +%s) + 172800 ))"
 [ "$(jq -r '.state // "?"' "$hf" 2>/dev/null)" = "stalled-usage" ] && ok "$label: classified stalled-usage" || bad "$label: not stalled-usage"
@@ -214,6 +217,22 @@ PANE2
 printf 'seven_day %s\n' "$(( $(date +%s) + 172800 ))" > "$TD/health/testrole.usage-wall"
 wall_once "$(( $(date +%s) + 172800 ))"
 [ ! -e "$TD/health/testrole.usage-wall" ] && ok "$label: marker dropped when the role left the dialog" || bad "$label: marker outlived the wall after recovery"
+
+# --- the refusal is written AFTER the dialog shows -------------------------------
+# Claude Code writes the refused call a few seconds after the dialog appears (live
+# run: dialog at :23, record at :26). Read once, the entry scan found nothing, took
+# a two-day wall for a near one and retried every USAGE_RETRY_SEC for two days.
+# The entry now reads again for up to USAGE_WALL_READ_WAIT s. Fails on the
+# single-read code; the second case is the control without a wait.
+for case in "6:1" "0:0"; do
+  wait_s="${case%%:*}"; want="${case##*:}"; label="late refusal, read wait ${wait_s}s"
+  cp "$PANE_USAGE" "$PANEFILE"; rm -rf "$TD"; rm -rf "$SINK".*; : > "$SINK"; : > "$PROJD/$SID.jsonl"
+  ( sleep 4; wall_record "$(( $(date +%s) + 172800 ))" ) & late=$!
+  READ_WAIT="$wait_s" wall_scan; wait "$late"
+  [ "$(jq -r '.state // "?"' "$hf" 2>/dev/null)" = "stalled-usage" ] && ok "$label: classified stalled-usage" || bad "$label: not stalled-usage"
+  n="$(grep -c 'USAGE-WALL (seven_day;' "$af" 2>/dev/null)"; n="${n:-0}"
+  [ "$n" = "$want" ] && ok "$label: USAGE-WALL lines $n (want $want)" || bad "$label: USAGE-WALL lines $n (want $want): $(tail -2 "$af" 2>/dev/null)"
+done
 
 # --- ONE page per wall --------------------------------------------------------
 # Each role enters the wall on its own; on a live deployment (2026-11-01) one
