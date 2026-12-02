@@ -57,20 +57,22 @@ KIDS="$SB/kids"
 cleanup(){ local k; while read -r k; do pkill -9 -P "$k" 2>/dev/null; kill -9 "-$k" 2>/dev/null; kill -9 "$k" 2>/dev/null || true; done < "$KIDS"
            tmux_kill_unlink tmux "$SOCK"; rm -rf -- "${SB:?}"; }
 trap cleanup EXIT
+TP=$$  # stubs below poll this shell and exit once it is gone: the EXIT trap does not run on SIGKILL,
+       # and stubs of a killed run otherwise loop forever, carrying the run's environment.
 mkdir -p "$R" "$SB/d/bin" "$SB/home/.claude/data/inter-session"; : > "$KIDS"
 cp -a "$SRC/bin" "$R/bin"
 [ -f "$SRC/CLAUDE.md" ] && cp "$SRC/CLAUDE.md" "$R/"
 case "$R" in "$SB"/*) ;; *) echo "FATAL: sandbox repo is not under the sandbox: $R" >&2; exit 99 ;; esac
 for n in tmux-watchdog chrome-supervisor pipe-daemon; do
-  printf '#!/usr/bin/env bash\nwhile true; do sleep 1; done\n' > "$SB/d/bin/$n.sh"
+  printf '#!/usr/bin/env bash\nwhile kill -0 %s 2>/dev/null; do sleep 1; done\n' "$TP" > "$SB/d/bin/$n.sh"
 done
-printf 'import sys, time\nwhile True: time.sleep(1)\n' > "$SB/d/bin/server.py"
+printf 'import os, sys, time\nwhile True: os.kill(%s, 0); time.sleep(1)\n' "$TP" > "$SB/d/bin/server.py"
 # The api-watchdog's shape: a TERM trap that waits for a FOREGROUND sleep, which inherits the flock fd.
 # A SIGKILL of the parent alone (panic before 2026-11-10) orphans that sleep with the lock for 30 s.
-printf '#!/usr/bin/env bash\ntrap "exit 0" TERM\nwhile true; do sleep 30; done\n' > "$SB/d/bin/api-watchdog.sh"
+printf '#!/usr/bin/env bash\ntrap "exit 0" TERM\nwhile kill -0 %s 2>/dev/null; do sleep 30; done\n' "$TP" > "$SB/d/bin/api-watchdog.sh"
 # A server.py that really LISTENS (panic's socket-ownership gate), on $LISTEN_PORT; no --port needed.
 mkdir -p "$SB/d/lbin"
-printf 'import os, socket, time\ns = socket.socket()\ns.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)\ns.bind(("127.0.0.1", int(os.environ["LISTEN_PORT"])))\ns.listen(1)\nwhile True: time.sleep(1)\n' > "$SB/d/lbin/server.py"
+printf 'import os, socket, time\ns = socket.socket()\ns.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)\ns.bind(("127.0.0.1", int(os.environ["LISTEN_PORT"])))\ns.listen(1)\nwhile True: os.kill(%s, 0); time.sleep(1)\n' "$TP" > "$SB/d/lbin/server.py"
 chmod +x "$SB"/d/bin/*.sh
 
 read -r PORT SESS < <( export TEAM_RUN_ID="$RID"; unset TEAM_DIR TEAM_PORT INTER_SESSION_PORT TEAM_SESSION; repo="$R"
@@ -126,7 +128,7 @@ for form in "-eo pipefail" "--rcfile /dev/null" "-o pipefail -x"; do
   P2="$(start "$RID" bash $form "$SB/d/bin/pipe-daemon.sh")"; sleep 0.3
   u proc_pid_is_run_daemon "$P2" bin/pipe-daemon.sh && ok "interpreter option: 'bash $form <script>' matches its script" || no "interpreter option: bash $form" ""
 done
-printf 'import time\nwhile True: time.sleep(1)\n' > "$SB/d/bin/py-daemon.py"
+printf 'import os, time\nwhile True: os.kill(%s, 0); time.sleep(1)\n' "$TP" > "$SB/d/bin/py-daemon.py"
 P3="$(start "$RID" python3 -uW ignore "$SB/d/bin/py-daemon.py")"; sleep 0.3
 u proc_pid_is_run_daemon "$P3" bin/py-daemon.py && ok "interpreter option: 'python3 -uW ignore <script>' matches its script" || no "interpreter option: python3 -uW ignore" ""
 SRV_EQ="$(start "$RID" python3 "$SB/d/bin/server.py" --fd 8 --port="$PORT")"
@@ -142,13 +144,13 @@ u proc_pid_is_run_bus_server "$SRV_FX" "$PORT" && no "bus gate refuses another r
 # path. Never a process whose args merely contain the word or the package path.
 NPMCLI="$SB/d/pkg/node_modules/@anthropic-ai/claude-code/cli.js"
 mkdir -p "$SB/d/cl" "${NPMCLI%/*}"
-printf '#!/usr/bin/env bash\nwhile :; do sleep 1; done\n' > "$SB/d/cl/claude"; chmod +x "$SB/d/cl/claude"
+printf '#!/usr/bin/env bash\nwhile kill -0 %s 2>/dev/null; do sleep 1; done\n' "$TP" > "$SB/d/cl/claude"; chmod +x "$SB/d/cl/claude"
 cp "$SB/d/cl/claude" "$NPMCLI"
 CL_SCRIPT="$(start "$RID" "$SB/d/cl/claude")"
 CL_BARE="$(start - "$SB/d/cl/claude")"
 CL_NODE="$(EXEC_A=node start "$RID" bash "$NPMCLI")"
 CL_NODE_BARE="$(EXEC_A=node start - bash "$NPMCLI")"
-CL_VER="$(EXEC_A="$SB/d/share/claude/versions/9.9.9" start "$RID" bash -c 'while :; do sleep 1; done')"
+CL_VER="$(EXEC_A="$SB/d/share/claude/versions/9.9.9" start "$RID" bash -c "while kill -0 $TP 2>/dev/null; do sleep 1; done")"
 CL_WORD="$(start "$RID" bash -c 'sleep 600; :' claude)"
 CL_PKGWORD="$(start "$RID" bash -c 'sleep 600; :' "$NPMCLI")"
 settled "$CL_SCRIPT" "$CL_BARE" "$CL_NODE" "$CL_NODE_BARE" "$CL_VER" "$CL_WORD" "$CL_PKGWORD" \
@@ -381,8 +383,8 @@ mkdir -p "$TD" "$R/roles" "$R/goals" "$R/templates" "$SB/stub" "$SB/fakebin" "$S
 cp "$SRC/roles/_TEMPLATE.md" "$SRC/roles/user-communicator.md" "$R/roles/"
 cp "$SRC/templates/state.md" "$R/templates/"
 echo "# goal" > "$R/goals/g.md"
-STUB="$SB/stub/claude"     # the role stand-in: `claude` in program position, never exits
-printf '#!/usr/bin/env bash\nwhile :; do sleep 1; done\n' > "$STUB"
+STUB="$SB/stub/claude"     # the role stand-in: `claude` in program position, exits only with this test
+printf '#!/usr/bin/env bash\nwhile kill -0 %s 2>/dev/null; do sleep 1; done\n' "$TP" > "$STUB"
 printf '#!/bin/sh\necho "$*" >> "%s/curl.calls"\n' "$SB" > "$SB/fakebin/curl"
 printf '#!/bin/sh\nexit 1\n' > "$SB/faketmux/tmux"
 chmod +x "$STUB" "$SB/fakebin/curl" "$SB/faketmux/tmux"; : > "$SB/curl.calls"
@@ -526,10 +528,10 @@ RID3="$RID-logs"; TD3="$R/.team-$RID3"; mkdir -p "$TD3" "$SB/dsave"
 dl="api-watchdog tmux-watchdog host-ram-watchdog disk-tmp-watchdog observer permission-mode-watchdog chrome-supervisor"
 for n in $dl; do
   cp "$R/bin/$n.sh" "$SB/dsave/"
-  printf '#!/usr/bin/env bash\necho $$ >> "%s"\nwhile :; do echo "%s line"; sleep 0.2; done\n' "$KIDS" "$n" > "$R/bin/$n.sh"
+  printf '#!/usr/bin/env bash\necho $$ >> "%s"\nwhile kill -0 %s 2>/dev/null; do echo "%s line"; sleep 0.2; done\n' "$KIDS" "$TP" "$n" > "$R/bin/$n.sh"
   echo OLD > "$TD3/$n.log"
 done
-printf 'import time\nwhile True:\n    print("poller line", flush=True)\n    time.sleep(0.2)\n' > "$SB/poller.py"; echo OLD > "$TD3/intake-poller.log"
+printf 'import os, time\nwhile True:\n    os.kill(%s, 0)\n    print("poller line", flush=True)\n    time.sleep(0.2)\n' "$TP" > "$SB/poller.py"; echo OLD > "$TD3/intake-poller.log"
 out="$(env -u TEAM_DIR -u TEAM_PORT -u INTER_SESSION_PORT -u TEAM_SESSION TEAM_RUN_ID="$RID3" TEAM_TMUX="$SOCK" HOME="$SB/home" INTAKE_POLLER="$SB/poller.py" \
   bash -c '. "$1/bin/team-env.sh" && repo="$1" && . "$1/bin/lib/team-spawn.sh" && start_api_watchdog && start_tmux_watchdog && start_host_ram_watchdog \
     && start_disk_tmp_watchdog && start_observer && start_permission_mode_watchdog && start_chrome_supervisor && start_intake_poller' _ "$R" 2>&1 9>&-)"

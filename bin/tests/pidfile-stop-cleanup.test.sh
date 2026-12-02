@@ -54,6 +54,8 @@ KIDS="$SB/kids"
 cleanup(){ local k; while read -r k; do pkill -9 -P "$k" 2>/dev/null; kill -9 "$k" 2>/dev/null || true; done < "$KIDS"
            tmux_kill_unlink tmux "$SOCK";rm -rf -- "${SB:?}"; }
 trap cleanup EXIT
+TP=$$  # stubs below poll this shell and exit once it is gone: the EXIT trap does not run on SIGKILL,
+       # and stubs of a killed run otherwise loop forever, carrying the run's environment.
 mkdir -p "$R" "$SB/d/bin" "$SB/home/.claude/data/inter-session"; : > "$KIDS"
 cp -a "$SRC/bin" "$R/bin"
 [ -f "$SRC/CLAUDE.md" ] && cp "$SRC/CLAUDE.md" "$R/"
@@ -61,19 +63,19 @@ case "$R" in "$SB"/*) ;; *) echo "FATAL: sandbox repo is not under the sandbox: 
 
 # Fake daemons: real processes whose program position is the daemon script.
 for n in api-watchdog tmux-watchdog compaction-watchdog observer chrome-supervisor; do
-  printf '#!/usr/bin/env bash\nwhile true; do sleep 1; done\n' > "$SB/d/bin/$n.sh"
+  printf '#!/usr/bin/env bash\nwhile kill -0 %s 2>/dev/null; do sleep 1; done\n' "$TP" > "$SB/d/bin/$n.sh"
 done
 # A resource watchdog keeps a backgrounded sleep child and, like bin/host-ram-watchdog.sh, reaps it
 # from its TERM trap (pkill -P in the scripts is the fallback for pre-trap code).
-printf '#!/usr/bin/env bash\nk=""; trap '"'"'[ -n "$k" ] && kill "$k" 2>/dev/null; exit 0'"'"' TERM\nwhile true; do sleep 30 & k=$!; wait $k; done\n' > "$SB/d/bin/host-ram-watchdog.sh"
+printf '#!/usr/bin/env bash\nk=""; trap '"'"'[ -n "$k" ] && kill "$k" 2>/dev/null; exit 0'"'"' TERM\nwhile kill -0 %s 2>/dev/null; do sleep 30 & k=$!; wait $k; done\n' "$TP" > "$SB/d/bin/host-ram-watchdog.sh"
 # A daemon whose TERM trap waits for a FOREGROUND sleep, like bin/api-watchdog.sh: TERM alone leaves it
 # (and the flock fd its sleep inherits) for up to 30 s; only pkill -P ends it at once.
-printf '#!/usr/bin/env bash\ntrap "exit 0" TERM\nwhile true; do sleep 30; done\n' > "$SB/d/bin/permission-mode-watchdog.sh"
+printf '#!/usr/bin/env bash\ntrap "exit 0" TERM\nwhile kill -0 %s 2>/dev/null; do sleep 30; done\n' "$TP" > "$SB/d/bin/permission-mode-watchdog.sh"
 # The intake poller at a PROJECT path, configured in project.conf only (as team-spawn reads it).
-mkdir -p "$SB/d/custom"; printf 'import time\nwhile True: time.sleep(1)\n' > "$SB/d/custom/my-poller.py"
+mkdir -p "$SB/d/custom"; printf 'import os, time\nwhile True: os.kill(%s, 0); time.sleep(1)\n' "$TP" > "$SB/d/custom/my-poller.py"
 printf 'INTAKE_POLLER="%s"\n' "$SB/d/custom/my-poller.py" > "$R/project.conf"
-printf '#!/usr/bin/env bash\nwhile true; do sleep 1; done\n' > "$SB/d/bin/disk-tmp-watchdog.sh"
-printf 'import sys, time\nwhile True: time.sleep(1)\n' > "$SB/d/bin/server.py"
+printf '#!/usr/bin/env bash\nwhile kill -0 %s 2>/dev/null; do sleep 1; done\n' "$TP" > "$SB/d/bin/disk-tmp-watchdog.sh"
+printf 'import os, sys, time\nwhile True: os.kill(%s, 0); time.sleep(1)\n' "$TP" > "$SB/d/bin/server.py"
 chmod +x "$SB"/d/bin/*.sh
 
 PORT="$( export TEAM_RUN_ID="$RID"; unset TEAM_DIR TEAM_PORT INTER_SESSION_PORT; repo="$R"; . "$R/bin/team-env.sh" >/dev/null 2>&1; echo "$TEAM_PORT" )"
@@ -104,7 +106,7 @@ scenario(){
   UNREL="$(start "$RID" sleep 600)"                                  # this run's env, not a daemon
   BARE="$(start - sleep 600)"                                         # no run env at all (sshd-like)
   FOREIGN="$(start "other-$$" bash "$SB/d/bin/chrome-supervisor.sh")" # same script, another run
-  TAIL="$(start "$RID" tail -f "$SB/d/bin/compaction-watchdog.sh")"   # mentions the script, same run
+  TAIL="$(start "$RID" tail -f --pid="$TP" "$SB/d/bin/compaction-watchdog.sh")"   # mentions the script, same run
   SHELLC="$(start "$RID" bash -c 'sleep 600; :' claude)"              # args contain "claude"
   TWD="$(start "$RID" bash "$SB/d/bin/tmux-watchdog.sh")"             # REAL daemons of this run
   HRW="$(start "$RID" bash "$SB/d/bin/host-ram-watchdog.sh")"
@@ -292,9 +294,9 @@ read -r SESS < <( export TEAM_RUN_ID="$RID"; unset TEAM_DIR TEAM_PORT INTER_SESS
 mkdir -p "$TD" "$SB/d2/bin"
 # The observer's shape (bin/observer.sh): the model call runs in a command substitution, so the tree
 # is observer -> subshell -> timeout -> the call. The observer has no TERM trap and dies at once.
-printf '#!/usr/bin/env bash\nask(){ out="$(timeout 60 sleep 600 <<<"$1" 2>/dev/null)"; }\nwhile :; do ask x; sleep 5; done\n' > "$SB/d2/bin/observer.sh"
+printf '#!/usr/bin/env bash\nask(){ out="$(timeout 60 sleep 600 <<<"$1" 2>/dev/null)"; }\nwhile kill -0 %s 2>/dev/null; do ask x; sleep 5; done\n' "$TP" > "$SB/d2/bin/observer.sh"
 # A daemon that ignores TERM: only the re-check and SIGKILL stop it.
-printf '#!/usr/bin/env bash\ntrap "" TERM\nwhile :; do sleep 1; done\n' > "$SB/d2/bin/chrome-supervisor.sh"
+printf '#!/usr/bin/env bash\ntrap "" TERM\nwhile kill -0 %s 2>/dev/null; do sleep 1; done\n' "$TP" > "$SB/d2/bin/chrome-supervisor.sh"
 OBS="$(start "$RID" bash "$SB/d2/bin/observer.sh")"
 DEAF="$(start "$RID" bash "$SB/d2/bin/chrome-supervisor.sh")"
 ORCH="$(EXEC_A=claude start "$RID" sleep 600)"     # the orchestrator stop-team leaves running

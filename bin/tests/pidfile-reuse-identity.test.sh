@@ -26,12 +26,14 @@ KIDS="$SB/kids"
 cleanup(){ local k; while read -r k; do pkill -9 -P "$k" 2>/dev/null; kill -9 "$k" 2>/dev/null || true; done < "$KIDS"
            rm -rf -- "${SB:?}" "${TD:?}"; }
 trap cleanup EXIT
+TP=$$  # stubs below poll this shell and exit once it is gone: the EXIT trap does not run on SIGKILL,
+       # and stubs of a killed run otherwise loop forever, carrying the run's environment.
 mkdir -p "$TD" "$SB/bin" "$SB/scripts" "$SB/home"; : > "$KIDS"
 
 for n in compaction-watchdog observer chrome-supervisor; do
-  printf '#!/usr/bin/env bash\nwhile true; do sleep 1; done\n' > "$SB/bin/$n.sh"; chmod +x "$SB/bin/$n.sh"
+  printf '#!/usr/bin/env bash\nwhile kill -0 %s 2>/dev/null; do sleep 1; done\n' "$TP" > "$SB/bin/$n.sh"; chmod +x "$SB/bin/$n.sh"
 done
-printf 'import time\nwhile True: time.sleep(1)\n' > "$SB/scripts/poller.py"
+printf 'import os, time\nwhile True: os.kill(%s, 0); time.sleep(1)\n' "$TP" > "$SB/scripts/poller.py"
 cp "$SB/scripts/poller.py" "$SB/scripts/feedback-poller.py"
 
 # start <run-id> <cmd...>: background a process carrying the given run id + dir in its environ.
@@ -49,7 +51,7 @@ REAL="$(start "$RID" bash "$SB/bin/observer.sh")"
 UNREL="$(start "$RID" sleep 600)"
 OTHER="$(start "other-$$" bash "$SB/bin/observer.sh")"
 DECOY="$(start "$RID" bash -c "echo $SB/bin/observer.sh >/dev/null; sleep 600; true")"
-TAIL="$(start "$RID" tail -f "$SB/bin/observer.sh")"
+TAIL="$(start "$RID" tail -f --pid="$TP" "$SB/bin/observer.sh")"
 FBP="$(start "$RID" python3 -u "$SB/scripts/feedback-poller.py")"
 TP="$(start "$RID" python3 -u "$SB/scripts/poller.py" --peer x)"
 sleep 0.5
