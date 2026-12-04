@@ -21,7 +21,8 @@
 #
 # Sources nothing from the team environment, and runs every file with the team
 # identity variables removed, so no test can inherit a live run's TEAM_RUN_ID,
-# TEAM_DIR or tmux socket (docs/incident-2026-07-11-test-cleanup-wiped-live-run.md).
+# TEAM_DIR or tmux socket (docs/incident-2026-07-11-test-cleanup-wiped-live-run.md), nor the TEAM_ROLE the launcher
+# exports to every role (the hooks and helpers under test name the role from it).
 # Sequential by design: the tests start tmux servers, daemons and fixed ports.
 
 set -uo pipefail
@@ -68,7 +69,7 @@ for f in "${files[@]}"; do
   start=$SECONDS
   # timeout leads its own process group and signals the whole group on expiry.
   env -u TEAM_RUN_ID -u TEAM_DIR -u TEAM_SESSION -u TEAM_PORT -u INTER_SESSION_PORT \
-      -u TEAM_TMUX -u TEAM_DIR_ALLOW_OVERRIDE \
+      -u TEAM_TMUX -u TEAM_DIR_ALLOW_OVERRIDE -u TEAM_ROLE \
       timeout -k 10 "$tmo" bash "$f" > "$log" 2>&1 < /dev/null &
   child=$!
   wait "$child"; rc=$?

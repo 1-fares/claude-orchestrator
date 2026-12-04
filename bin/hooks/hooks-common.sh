@@ -3,6 +3,37 @@ _repo="${ORCH_HOME:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}"
 _td="${TEAM_DIR:-$(ls -d "$_repo"/.team-r* 2>/dev/null | head -1)}"
 _today="$(date -u +%Y-%m-%d)"
 _fable_log="$_td/reports/fable-calls.log"
+# hook_role: the team role of the session this hook runs for: $TEAM_ROLE (exported by the launcher,
+# bin/lib/role-launch.sh), else the first ancestor process listed in $TEAM_DIR/active (pid, window, role).
+# Empty when neither names one (not a team session).
+hook_role() {
+  if [ -n "${TEAM_ROLE:-}" ]; then printf '%s' "$TEAM_ROLE"; return 0; fi
+  [ -n "$_td" ] && [ -f "$_td/active" ] || return 0
+  local pid="$PPID" i r stat
+  for i in 1 2 3 4 5 6 7 8 9 10 11 12; do
+    [ -n "$pid" ] && [ "$pid" -gt 1 ] 2>/dev/null || return 0
+    r="$(awk -F'\t' -v p="$pid" '$1 == p { print $3; exit }' "$_td/active" 2>/dev/null)"
+    [ -n "$r" ] && { printf '%s' "$r"; return 0; }
+    stat="$(cat "/proc/$pid/stat" 2>/dev/null)" || return 0
+    stat="${stat##*) }"; set -- $stat; pid="${2:-}"
+  done
+  return 0
+}
+# deviations_if_changed <role>: print deviations() only when its text changed since it was last printed for this
+# role. The hash file is emptied by the SessionStart hook (a compaction or /clear drops the block from the context).
+deviations_if_changed() {
+  local out f h old
+  out="$(deviations)"
+  f="$_td/health/deviation-$1.sha"
+  h="$(printf '%s' "$out" | sha256sum | cut -c1-64)"
+  old="$(cat "$f" 2>/dev/null)"
+  [ "$h" = "$old" ] && return 0
+  [ -n "$out" ] && printf '%s\n' "$out"
+  if [ -n "$_td" ] && mkdir -p "$_td/health" 2>/dev/null; then
+    printf '%s\n' "$h" > "$f.tmp.$$" 2>/dev/null && mv -f "$f.tmp.$$" "$f" 2>/dev/null
+  fi
+  return 0
+}
 deviations() {
   local real skipped over units pushes mute muted_until mu_s
   if [ -f "$_fable_log" ]; then

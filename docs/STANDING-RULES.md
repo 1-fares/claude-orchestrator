@@ -9,10 +9,18 @@ start and after every compaction, and what a tool gate refuses. This mechanism, 
    at most about twelve one-line rules with a review date. Paste it as the first block of
    the project CLAUDE.md and keep both in step.
 2. **The hook.** `bin/hooks/standing-rules.sh` on `SessionStart` (startup, resume, clear,
-   compact) prints the card and the measured deviations; on `UserPromptSubmit` it prints
-   only deviations (skipped thinking-model delegations with none real, the daily cap reached,
+   compact) prints the card alone, after a one-line bus reminder on a compaction or `/clear`.
+   Keep that output under 10 KB: Claude Code keeps a SessionStart output over about 10 KB in
+   a file and shows the model only a 2 KB preview of it (measured on 2.1.336), so a card
+   grown past the limit never reaches the model; an output over `SR_MAX_BYTES` (9500) is
+   logged to `$TEAM_DIR/health/standing-rules.log`. On `UserPromptSubmit` it prints the
+   deviations (skipped thinking-model delegations with none real, the daily cap reached,
    overdue units, pushes to the phone today, an active maintenance mute, an oversized
-   CLAUDE.md) and is silent when clean. A unit is overdue when its `## unit:` section in
+   CLAUDE.md) to the orchestrator only, since the workers cannot act on the ledger, and only
+   when the block changed since it was last printed in that context (a hash per role in
+   `$TEAM_DIR/health/deviation-<role>.sha`, emptied at every session start). A session that
+   is not a team role gets the block on every prompt; all print nothing when clean. The
+   role is `TEAM_ROLE`, else an ancestor pid in `$TEAM_DIR/active`. A unit is overdue when its `## unit:` section in
    `state.md` has a `due: YYYY-MM-DD` line before today (UTC) and its status is not `done`;
    a unit without `due:` is never reported. The checks live in `bin/hooks/hooks-common.sh`,
    which the hooks source.

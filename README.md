@@ -809,7 +809,9 @@ A rule that lives only in the conversation is gone at the next compaction. The p
 [`docs/STANDING-RULES.md`](./docs/STANDING-RULES.md): a ten-line card
 (`RULES-IN-FORCE.md`, template in [`RULES-IN-FORCE.example.md`](./RULES-IN-FORCE.example.md))
 pasted at the top of the project `CLAUDE.md`; a hook that re-prints it at every session
-start and after every compaction and prints measured deviations on each prompt; and tool
+start and after every compaction (the card alone, kept under the 10 KB above which Claude
+Code shows the model only a 2 KB preview) and prints measured deviations, such as overdue
+units, to the orchestrator when they change; and tool
 gates in [`bin/hooks/`](./bin/hooks) that refuse a whole-file read over 200 lines, a long
 outbound message without a logged draft pass, or a thinking-model subagent past its daily
 cap, and that write the subagent call log themselves. The same directory holds the gate on
