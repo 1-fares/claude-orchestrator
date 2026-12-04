@@ -630,7 +630,8 @@ retry. A role still waiting `NATIVE_USAGE_FALLBACK_SEC` (default 900s) after the
 limit cleared gets one `try again` for the episode, which covers an early end
 the native wait does not notice (an account switch). A listed role that shows
 the old dialog, and every unlisted role, is handled as before. The shipped list
-is empty.
+is empty. The compaction watchdog types nothing (no `/context` probe, no
+`/compact`, no nudge) into any pane while the banner shows.
 
 ```bash
 # Any ntfy topic works (account-free; open it in the ntfy phone app):
