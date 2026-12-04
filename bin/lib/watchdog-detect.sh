@@ -11,12 +11,14 @@
 #   BUSY_RE         markers that a spinner / active turn is on screen
 #   AWAIT_RE        markers that an interactive prompt is awaiting human input
 #   USAGE_RE        markers of the usage-limit dialog (auto-recoverable stall)
+#   NATIVE_USAGE_RE Claude Code's own usage-wait banner (CLAUDE_CODE_RETRY_WATCHDOG=1)
 #   VOLATILE_RE     per-second-volatile chrome stripped before fingerprinting
 #   _classify_text  stdin pane text ->
 #                   "active" | "stalled-usage" | "stalled-api" | "awaiting-input"
 #   _is_busy_text   stdin pane text -> exit 0 iff a spinner is shown
 #   _is_awaiting_input_text stdin pane text -> exit 0 iff a prompt awaits a human
 #   _is_usage_stall_text stdin pane text -> exit 0 iff the usage dialog is shown
+#   _is_native_usage_text stdin pane text -> exit 0 iff the native usage-wait banner is shown
 #   _has_modal_dialog_text stdin pane text -> exit 0 iff a modal dialog is open
 #   _fingerprint_text stdin pane text -> stable hash of the non-volatile tail
 
@@ -81,6 +83,19 @@ AWAIT_RE='Enter to select|Enter to confirm|Do you want to proceed|Would you like
 # and bare phrases such as "hit your weekly limit", do not match.
 USAGE_RE='wait for limit to reset|Add funds to continue with usage credits|^[[:space:]⎿]*You.ve hit your [a-z]+ limit · resets'
 
+# Claude Code's OWN usage wait. With CLAUDE_CODE_RETRY_WATCHDOG=1 in its environment (a role on the
+# usage-native list, bin/lib/usage-native.sh) the session does not open the dialog above: it replaces
+# its spinner row with a banner and retries by itself, e.g.
+#   ✻ Weekly limit reached · retrying in 3m 0s · attempt 1/300
+# Wording taken from the Claude Code 2.1.336 binary (the spinner's retry row): an error glyph U+273B,
+# then the limit name with a capital ("5-hour limit", "Weekly limit", "Opus limit", "Sonnet limit",
+# "Fable limit", "Usage credit limit"; "Usage limit" when the refusal names no type) and " reached",
+# then " · retrying in <time>" (" · retrying…" at zero), then " · attempt N/M". A live 2.1.335 pane
+# showed the same text. The glyph and the start of the line are required, so prose that quotes the
+# banner (a bus message, a note about this file) does not match. Searched in the last 25 lines, the
+# window of the busy check: the banner stands where the spinner stood, above any task list.
+NATIVE_USAGE_RE='^[[:space:]]*✻[[:space:]]+[[:alnum:]][[:alnum:] -]* limit reached · retrying( in |…)'
+
 # Per-second-volatile chrome that must be stripped before fingerprinting a pane,
 # or the fingerprint changes every tick even when the role is wedged: the
 # spinner line, its elapsed timer + token counter, the monitor status, and the
@@ -89,7 +104,11 @@ VOLATILE_RE='esc to interrupt|Working|Thinking|for [0-9]+s|\([0-9]+m|\([0-9]+s|�
 
 # _classify_text: stdin = pane text -> echoes
 #   active | stalled-usage | stalled-api | awaiting-input
-# Precedence: a spinner means "busy" (active) and wins. Otherwise the
+# Precedence: Claude Code's own usage banner (NATIVE_USAGE_RE) comes first and
+# means "stalled-usage": the session is still in its turn while it waits, so a
+# busy marker may show with it, and read as busy the frozen wait would go down
+# the stuck path (Escape plus a "looks hung" nudge). Then a spinner means
+# "busy" (active) and wins. Otherwise the
 # usage-limit dialog means "stalled-usage" (auto-recoverable, so it must win
 # over the generic awaiting-input class whose only remedy is paging a human).
 # Otherwise a menu / confirmation prompt means "awaiting-input" (blocked on a
@@ -97,14 +116,16 @@ VOLATILE_RE='esc to interrupt|Working|Thinking|for [0-9]+s|\([0-9]+m|\([0-9]+s|�
 # rendered plus a configured error pattern in the recent output. Else
 # "active". Needs $pattern_regex set by the caller.
 _classify_text() {
-  local visible tail15 busy idle hit
+  local visible tail15 tail25 busy idle hit
   visible="$(cat)"
   # Every `grep -q` reads a here-string, never a pipe. The callers run under
   # `set -o pipefail`, and in `printf | tail | grep -q` grep exits on its first
   # match, tail can then take SIGPIPE, and pipefail turns the MATCH into a
   # NON-MATCH: the usage dialog read as awaiting-input in 3 of 2000 calls.
   tail15="$(printf '%s' "$visible" | tail -15)"
-  busy="$(printf '%s' "$visible" | tail -25 | grep -avE "$AGENTS_PANEL_RE" | grep -ciE "$BUSY_RE")"
+  tail25="$(printf '%s' "$visible" | tail -25)"
+  if grep -qE "$NATIVE_USAGE_RE" <<<"$tail25"; then echo "stalled-usage"; return; fi
+  busy="$(printf '%s' "$tail25" | grep -avE "$AGENTS_PANEL_RE" | grep -ciE "$BUSY_RE")"
   if [ "$busy" -gt 0 ]; then echo "active"; return; fi
   idle="$(printf '%s' "$visible" | tail -8 | grep -c '❯' || true)"
   # stalled-usage is gated on the '❯' like stalled-api: the real dialog always
@@ -128,6 +149,10 @@ _is_awaiting_input_text() { local t; t="$(tail -15)"; grep -qiE "$AWAIT_RE" <<<"
 # _is_usage_stall_text: stdin = pane text -> exit 0 iff the usage-limit dialog
 # (or its residue) is on screen.
 _is_usage_stall_text() { local t; t="$(tail -15)"; grep -qiE "$USAGE_RE" <<<"$t"; }
+
+# _is_native_usage_text: stdin = pane text -> exit 0 iff Claude Code's own
+# usage-wait banner (NATIVE_USAGE_RE) is on screen.
+_is_native_usage_text() { local t; t="$(tail -25)"; grep -qE "$NATIVE_USAGE_RE" <<<"$t"; }
 
 # _has_modal_dialog_text: stdin = pane text -> exit 0 iff a modal dialog is
 # open (its footer is on screen). Recovery must send Escape to dismiss the

@@ -274,6 +274,59 @@ eq "banner words without '· resets' classify active" "$(usage_banner_prose | _c
 eq "banner quoted mid-line in prose classifies active" "$(usage_banner_quoted | _classify_text)" "active"
 usage_banner | _is_usage_stall_text && ok "inline usage banner is a usage stall" || bad "inline usage banner should be a usage stall"
 
+# Claude Code's OWN usage wait (CLAUDE_CODE_RETRY_WATCHDOG=1): a banner where the
+# spinner stood, the session retries by itself. Wording from the Claude Code
+# 2.1.336 binary; see NATIVE_USAGE_RE.
+native_banner() { cat <<'EOF'
+● Implementing the date picker.
+✻ Weekly limit reached · retrying in 3m 0s · attempt 1/300
+────────────────────────────────────────────────────────────────────────────
+❯
+────────────────────────────────────────────────────────────────────────────
+  -- INSERT -- ⏵⏵ bypass permissions on
+EOF
+}
+# The banner beside a busy marker: the session is still in its turn while it waits.
+native_banner_busy() { cat <<'EOF'
+● Implementing the date picker.
+✻ Weekly limit reached · retrying in 3m 0s · attempt 1/300
+  esc to interrupt
+────────────────────────────────────────────────────────────────────────────
+❯
+────────────────────────────────────────────────────────────────────────────
+  -- INSERT -- ⏵⏵ bypass permissions on
+EOF
+}
+# The banner scrolled more than 25 lines up: an old wait, not the current state.
+native_banner_old() {
+  echo '✻ Weekly limit reached · retrying in 3m 0s · attempt 1/300'
+  for i in $(seq 1 30); do echo "● line $i"; done
+  printf '────\n❯\n'
+}
+echo "native usage wait (the banner of CLAUDE_CODE_RETRY_WATCHDOG=1):"
+eq "native banner classifies stalled-usage" "$(native_banner | _classify_text)" "stalled-usage"
+eq "native banner beside a busy marker classifies stalled-usage (the banner wins)" "$(native_banner_busy | _classify_text)" "stalled-usage"
+native_banner | _is_native_usage_text && ok "native banner is the native wait" || bad "native banner should be the native wait"
+native_banner | _has_modal_dialog_text && bad "native banner should NOT read as a modal" || ok "native banner is not a modal (no Escape)"
+native_banner | _is_usage_stall_text && bad "native banner should NOT read as the old dialog" || ok "native banner is not the old usage dialog"
+usage_dialog | _is_native_usage_text && bad "the old usage dialog should NOT read as the native wait" || ok "old usage dialog is not the native wait"
+native_banner_old | _is_native_usage_text && bad "a banner 30 lines up should NOT be read" || ok "a banner more than 25 lines up is not read"
+eq "a banner 30 lines up does not classify stalled-usage" "$(native_banner_old | _classify_text)" "active"
+for l in '  ✻ 5-hour limit reached · retrying… · attempt 2/300' \
+         '✻ Opus limit reached · retrying in 2d (Dec 10, 9am) · attempt 7/300' \
+         '✻ Usage limit reached · retrying in 59s · attempt 1/300' \
+         '✻ Usage credit limit reached · retrying in 1h 2m · attempt 3/300'; do
+  printf '%s\n' "$l" | _is_native_usage_text && ok "banner rendering matches: $l" || bad "banner rendering should match: $l"
+done
+for l in 'The pane showed "Weekly limit reached · retrying in 3m 0s · attempt 1/300".' \
+         '"✻ Weekly limit reached · retrying in 3m 0s' \
+         '  ⎿  ✻ Weekly limit reached · retrying in 3m 0s · attempt 1/300' \
+         'Weekly limit reached · retrying in 3m 0s · attempt 1/300' \
+         '● Weekly limit reached · retrying in 3m 0s' \
+         '✻ Baked for 23s · done 1:03 PM'; do
+  printf '%s\n' "$l" | _is_native_usage_text && bad "should NOT match the banner: $l" || ok "not the banner: $l"
+done
+
 echo "api-stall patterns vs prose:"
 eq "'iterate over the limited set' classifies active" "$(prose_rate | _classify_text)" "active"
 eq "'Added rate limiting to the HTTP client' classifies active" "$(prose_line 'Added rate limiting to the HTTP client.' | _classify_text)" "active"

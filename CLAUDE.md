@@ -211,7 +211,9 @@ Detail for each entry: the README section named, a doc, or the script header.
 - Supervisor daemons, pure shell, started and stopped with the team (README
   "Daemon lifecycle"): `bin/api-watchdog.sh` (API-error and usage-limit stalls,
   wedged and prompt-blocked roles; state in `$TEAM_DIR/health/<role>.json`;
-  README "API rate-limit resilience"), `bin/compaction-watchdog.sh` (early
+  types nothing into a role on `config/usage-native.roles` while Claude Code's
+  own usage wait runs; README "API rate-limit resilience"),
+  `bin/compaction-watchdog.sh` (early
   compaction; README "Context cost control"), `bin/tmux-watchdog.sh` (crash
   detection, daemon restarts; README "Crash recovery"),
   `bin/permission-mode-watchdog.sh` (holds the launch permission mode; README

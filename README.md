@@ -614,6 +614,24 @@ their own aborted turns when usage returns, but an orchestrator that was idle at
 its prompt when the outage began has no turn to resume, and without the nudge a
 fully recovered team sat undispatched until a human noticed.
 
+**Native usage wait.** A role listed in `config/usage-native.roles` (or
+`$DEPLOY_DIR/usage-native.roles`, or the file named by
+`USAGE_NATIVE_ROLES_FILE`; one tmux window name per line, read at every scan)
+is left to Claude Code's own usage-limit wait. It must run with
+`CLAUDE_CODE_RETRY_WATCHDOG=1` in its environment (its launch sets it). At a
+limit such a session shows a banner (`✻ Weekly limit reached · retrying in 3m 0s
+· attempt 1/300`) and retries by itself, and a typed key disturbs it. The
+watchdog records the banner as `stalled-usage` with `"native": true` and logs
+and pages the limit as for the dialog, but while the banner shows or the
+account's limit stands (the newest refusal against the newest real call across
+`~/.claude/projects`, `bin/lib/usage-wall.sh`) it types nothing into a listed
+role: no Escape, no `try again`, no stuck nudge or escalation, no API-stall
+retry. A role still waiting `NATIVE_USAGE_FALLBACK_SEC` (default 900s) after the
+limit cleared gets one `try again` for the episode, which covers an early end
+the native wait does not notice (an account switch). A listed role that shows
+the old dialog, and every unlisted role, is handled as before. The shipped list
+is empty.
+
 ```bash
 # Any ntfy topic works (account-free; open it in the ntfy phone app):
 export NTFY_URL=https://ntfy.sh/orch-<your-handle>-<random>
