@@ -109,12 +109,14 @@ repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 . "$repo/bin/lib/tmux-submit.sh"
 # shellcheck source=bin/lib/status-hook.sh
 . "$repo/bin/lib/status-hook.sh"
+# shellcheck source=bin/lib/watchdog-detect.sh
+. "$repo/bin/lib/watchdog-detect.sh"   # _is_native_usage_text: Claude Code's own usage wait (process_target)
 # Self-reload: re-exec when this file or a lib it sources changes on disk, so a synced
 # fix takes effect without a restart. 2026-09-02: this daemon kept running 24 August
 # code for nine hours after the fix landed, because only api-watchdog reloaded itself.
 # shellcheck source=bin/lib/self-reload.sh
 . "$repo/bin/lib/self-reload.sh"
-self_reload_init "$0" "$repo/bin/lib/compaction-detect.sh" "$repo/bin/lib/tmux-submit.sh" "$repo/bin/lib/tmux-input.sh" "$repo/bin/lib/status-hook.sh" "$repo/bin/lib/self-reload.sh" "$repo/bin/lib/notify.sh"
+self_reload_init "$0" "$repo/bin/lib/compaction-detect.sh" "$repo/bin/lib/tmux-submit.sh" "$repo/bin/lib/tmux-input.sh" "$repo/bin/lib/status-hook.sh" "$repo/bin/lib/watchdog-detect.sh" "$repo/bin/lib/self-reload.sh" "$repo/bin/lib/notify.sh"
 
 [ "${COMPACT_WATCHDOG_DISABLED:-0}" = "1" ] && { echo "compaction-watchdog disabled"; exit 0; }
 # Every state path below (log, lock, pidfile, health markers, model records, temp files) lives under TEAM_DIR. A
@@ -909,7 +911,7 @@ blind_bus_notice() {
 }
 
 # Per-role state (associative arrays keyed by role name).
-declare -A last_fp fp_since last_compact last_nudge last_recover ceiling_seen probe_fail probe_blind_alarmed force_count force_stuck_alarmed blind_since
+declare -A last_fp fp_since last_compact last_nudge last_recover ceiling_seen probe_fail probe_blind_alarmed force_count force_stuck_alarmed blind_since native_wait
 # The start-up canary is pending until process_target finds the orchestrator pane safe to probe (canary_verdict).
 CANARY_PENDING=1
 
@@ -994,6 +996,17 @@ process_target() {
 
   # Ceiling-guard-only target (default-model worker): no /context probe.
   [ "$probe" = 1 ] || return
+
+  # Claude Code's own usage wait (CLAUDE_CODE_RETRY_WATCHDOG=1; api-watchdog section E, NATIVE WAIT): the session is
+  # still in its turn behind a banner that may carry no busy marker, and a typed /context, /compact or nudge would
+  # disturb the wait. Nothing is typed while the banner shows; the idle clock restarts, so a probe needs IDLE_SEC of
+  # quiet after the wait ends. Logged once per wait.
+  if printf '%s' "$txt" | _is_native_usage_text; then
+    [ "${native_wait[$role]:-0}" = 1 ] || log "[$role] skip: Claude Code's own usage wait is on screen; no probe, nudge or /compact until it ends"
+    native_wait[$role]=1; last_fp[$role]=""
+    return
+  fi
+  native_wait[$role]=0
 
   local _busy=0 canary=0 src="" req
   is_busy "$txt" && _busy=1

@@ -366,6 +366,20 @@ watchdogs). Nothing calls it automatically; it is available for a role or a
 brief's `verify:` line to run before heavy local work, for example
 `bin/gates/heavy-work-gate.sh --label "full suite" && npm test`.
 
+**Required review cases.** The implementer's skeptic sub-agents review a change
+against a fixed list of case classes
+([`docs/required-review-cases.md`](./docs/required-review-cases.md): existing
+data and callers, access and tenant scope, every path applying the same rule,
+client state after a failed request, dates, money, retries, concurrency and so
+on), and the PR body records the result in a `## Required cases` block: one
+line per class, either `covered: <changed test file>::<test name>` or
+`n/a: <reason>`.
+[`bin/gates/required-cases.sh --pr <owner/repo> <n>`](./bin/gates/required-cases.sh)
+checks the block's form against the PR's changed files before review is
+requested (`docs/review-ready-pr.md`); PRs created before a configured cut-over,
+promotion PRs and Markdown or lock-only PRs are exempt
+(`config/required-cases.conf`).
+
 ### A run, end to end
 
 1. You start the orchestrator (`bin/run.sh`) and state the goal in any form.
@@ -548,6 +562,21 @@ prompt. That is safe only in a trusted local environment.
   (`ln -sfn ../../bin/hooks/pre-push .git/hooks/pre-push`) or with
   `git config core.hooksPath bin/hooks`, which disables every other hook in
   `.git/hooks` ([`docs/ENFORCEMENT.md`](./docs/ENFORCEMENT.md)).
+- **Heavy runs.** Test suites, headless browsers and image builds run through
+  [`bin/heavy-run.sh`](./bin/heavy-run.sh) `--label '<what>' -- <command>`. It
+  gives them a few team-wide slots (kernel flocks under `$TEAM_DIR/locks`) and
+  starts a run only when MemAvailable, the 1-minute load and
+  `bin/gates/heavy-work-gate.sh` allow; otherwise the run waits in a
+  first-come queue for at most `HEAVY_MAX_WAIT_S`, then exits 75 and tells the
+  orchestrator. A run that holds its slot long is reported once, and
+  containers it leaves running are named. `heavy-run.sh --status` shows
+  holders, waiters and why each waits. A run with no memory limit on its
+  cgroup path gets a transient user scope (`MemoryMax`, `MemorySwapMax=512M`).
+  Bounds, the heavy list and how the defaults were measured:
+  [`config/heavy-runs.conf`](./config/heavy-runs.conf);
+  `$DEPLOY_DIR/heavy-runs.conf` takes precedence. The PreToolUse hook
+  `bin/hooks/gate-heavy-run.sh` refuses a heavy command started any other way
+  ([`docs/STANDING-RULES.md`](./docs/STANDING-RULES.md) for the wiring).
 
 ### API rate-limit resilience (api-watchdog)
 
@@ -657,6 +686,25 @@ their own aborted turns when usage returns, but an orchestrator that was idle at
 its prompt when the outage began has no turn to resume, and without the nudge a
 fully recovered team sat undispatched until a human noticed.
 
+**Native usage wait.** A role listed in `config/usage-native.roles` (or
+`$DEPLOY_DIR/usage-native.roles`, or the file named by
+`USAGE_NATIVE_ROLES_FILE`; one tmux window name per line, read at every scan)
+is left to Claude Code's own usage-limit wait. It must run with
+`CLAUDE_CODE_RETRY_WATCHDOG=1` in its environment (its launch sets it). At a
+limit such a session shows a banner (`✻ Weekly limit reached · retrying in 3m 0s
+· attempt 1/300`) and retries by itself, and a typed key disturbs it. The
+watchdog records the banner as `stalled-usage` with `"native": true` and logs
+and pages the limit as for the dialog, but while the banner shows or the
+account's limit stands (the newest refusal against the newest real call across
+`~/.claude/projects`, `bin/lib/usage-wall.sh`) it types nothing into a listed
+role: no Escape, no `try again`, no stuck nudge or escalation, no API-stall
+retry. A role still waiting `NATIVE_USAGE_FALLBACK_SEC` (default 900s) after the
+limit cleared gets one `try again` for the episode, which covers an early end
+the native wait does not notice (an account switch). A listed role that shows
+the old dialog, and every unlisted role, is handled as before. The shipped list
+is empty. The compaction watchdog types nothing (no `/context` probe, no
+`/compact`, no nudge) into any pane while the banner shows.
+
 ```bash
 # Any ntfy topic works (account-free; open it in the ntfy phone app):
 export NTFY_URL=https://ntfy.sh/orch-<your-handle>-<random>
@@ -688,6 +736,15 @@ The orchestrator launcher uses `setsid` to detach the tmux server from its
 spawning shell's user-session scope, which removes the most common trigger
 (session-cleanup events targeting the spawning shell sweeping the tmux server
 with it).
+
+If you restart a team from a root context (a host supervisor, a systemd unit, a
+root shell), drop to the team user with
+`setpriv --reuid=<uid> --regid=<gid> --init-groups -- bin/start-orchestrator.sh ...`
+(inside `systemd-run --scope` when you want the team in its own scope), never
+with `systemd-run --scope --uid=<uid> --gid=<gid>`, which does not give the
+process the user's supplementary groups. Measured on a live deployment: a team
+restarted that way ran every role without the user's `docker` group, so no role
+could build or start an image.
 
 Per-role context is lost on a crash, but the ledger lets the orchestrator
 re-brief each role on its current unit in a few hundred tokens. Recovery flow
@@ -1023,7 +1080,9 @@ claude-orchestrator/
 ├── tasks/                    # per-unit task briefs (_TEMPLATE.md)
 ├── templates/state.md        # ledger format -> $TEAM_DIR/state.md
 ├── docs/                     # paging policy, standing rules, verification disciplines,
-│                             # authority model, model policy, dreaming, incident notes
+│                             # authority model, model policy, dreaming, incident notes,
+│                             # required review cases, a GitHub App identity for the team
+├── tools/github-app-token/   # optional, run as root: GitHub App tokens for the team user
 ├── bin/
 │   ├── run.sh                # the one-command entry point
 │   ├── team-env.sh           # per-clone bus port + tmux session (sourced)

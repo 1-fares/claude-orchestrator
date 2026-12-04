@@ -1,0 +1,10 @@
+[Unit]
+Description=Mint GitHub App installation tokens at boot and every 30 minutes
+
+[Timer]
+OnBootSec=20
+OnUnitActiveSec=30min
+AccuracySec=30
+
+[Install]
+WantedBy=timers.target

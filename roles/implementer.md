@@ -41,7 +41,10 @@ with the orchestrator.
   (build+test+lint green). `$ORCH_HOME` is the orchestrator clone, exported in
   your env; it works whether you run in that clone or a separate `--workdir`.
 - When the unit ends in a PR that waits on human review, write the PR body as
-  the packet in `$ORCH_HOME/docs/review-ready-pr.md`.
+  the packet in `$ORCH_HOME/docs/review-ready-pr.md`, with its `## Required
+  cases` block (`$ORCH_HOME/docs/required-review-cases.md`), and run
+  `$ORCH_HOME/bin/gates/required-cases.sh --pr <owner/repo> <number>` until it
+  exits 0 before you ask for review.
 - If you use `/goal`, phrase the condition as a command that must exit 0, e.g.
   `/goal $ORCH_HOME/bin/verify-unit.sh <unit> exits 0`, with a round budget.
   Drop the goal immediately on a `stop:` or `priority:` message.

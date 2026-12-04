@@ -1,0 +1,14 @@
+# config/usage-native.roles: roles that wait out a usage limit with Claude Code's own wait.
+# Read by bin/lib/usage-native.sh at every api-watchdog scan; an edit takes effect without a restart.
+# A deployment keeps its own list in $DEPLOY_DIR/usage-native.roles (default local/) or points
+# USAGE_NATIVE_ROLES_FILE at it; this engine default lists nobody.
+#
+# A listed role must run with CLAUDE_CODE_RETRY_WATCHDOG=1 in its environment (optionally also
+# CLAUDE_CODE_RETRY_WATCHDOG_USAGE_LIMIT_RECHECK_MS=300000), set by the launch of that role (its
+# role-launch/<role>.env in $DEPLOY_DIR or config/, read by the role launcher). At a usage
+# limit it then shows a banner ("✻ Weekly limit reached · retrying in 3m 0s · attempt 1/300") and retries
+# by itself. api-watchdog still detects, records and reports the limit for a listed role, but types
+# nothing into it while the banner shows or the account's limit stands. Listing a role whose environment
+# lacks the variable only means the old usage dialog appears, and it is handled as before.
+#
+# Format: '#' comment lines, then one role name (the tmux window name) per line; only the first word counts.

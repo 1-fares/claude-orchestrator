@@ -17,14 +17,23 @@ It does not replace them.
 
 ## The flow (implementer)
 
-1. Build the smallest correct fix; run the skeptic sub-agents.
+1. Build the smallest correct fix; run the skeptic sub-agents. Give them the
+   class list in `docs/required-review-cases.md`: for each class whose trigger
+   matches the diff they name the test that covers it, or the reason it does
+   not apply. Write the tests they name before pushing.
 2. **Run an adversarial second-model pre-review BEFORE requesting human
    review**: a different model (or a review harness) over the diff. Fix what it
    flags. Attach its verdict to the PR body. The point is that the human
    reviewer should rarely be the first adversarial eye on the change.
-3. Fill the packet template below as the PR body. Keep the diff small; if it is
+3. Fill the packet template below as the PR body, including the
+   `## Required cases` block (one line per class). Keep the diff small; if it is
    large, split it (a reviewer GOes on small diffs fast).
-4. Only then request human review.
+4. Run `$ORCH_HOME/bin/gates/required-cases.sh --pr <owner/repo> <number>` (or,
+   before the PR exists, `--body <file> --base <ref>`); it must exit 0. It checks
+   the form of the block against the PR's changed files and skips PRs that need
+   no block (see `docs/required-review-cases.md`). Exit 1 names what is missing;
+   exit 2 means it could not check, which is not a pass.
+5. Only then request human review.
 
 Goal metric: median human-review wait and bounce rate DOWN (see
 `docs/goal-anchored-improvement.md`), exhaustiveness bar unchanged.
@@ -56,6 +65,11 @@ Closes #<issue>
 ## Adversarial review
 - Skeptic sub-agents: <N> - <verdict; what they tried to break and why it holds>
 - Second-model pre-review (<model/tool>): <verdict>; folded: <what changed as a result>
+
+## Required cases  <!-- docs/required-review-cases.md: one line per class, checked by bin/gates/required-cases.sh -->
+1: covered: <changed test file>::<test name>
+2: n/a: <why the class trigger does not match this diff>
+<!-- ... one line for every class, 1 to N -->
 
 ## Test matrix
 | cell | input | observed | expected | verdict |

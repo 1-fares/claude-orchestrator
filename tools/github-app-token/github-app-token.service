@@ -1,0 +1,10 @@
+[Unit]
+Description=Mint GitHub App installation tokens into /run/github-app-token
+Documentation=file:///usr/local/sbin/github-app-token
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/github-app-token mint
+TimeoutStartSec=300

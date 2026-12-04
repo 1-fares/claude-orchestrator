@@ -134,6 +134,13 @@ keep private data out of the tree.
   protected default or production branch, (b) production deploys (see
   `bin/preflight-deploy.sh`), and (c) destructive pushes (force-push, history
   rewrite, branch deletion), each of which still warrants a `question:` first.
+- **Heavy commands go through the queue.** Start a test suite, a headless
+  browser or an image build only as `$ORCH_HOME/bin/heavy-run.sh --label
+  '<what>' -- <command>`, in a background Bash call (the wait for a slot can
+  exceed a foreground call's timeout). Exit 75 means it did not start and the
+  orchestrator has been told; `heavy-run.sh --status` shows the queue. Where
+  `bin/hooks/gate-heavy-run.sh` is wired, a heavy command started any other way
+  is refused.
 - **Tests are isolated, always.** Any test under `bin/tests/` sources
   `bin/tests/lib/isolate.sh` BEFORE `bin/team-env.sh` (throwaway
   `TEAM_RUN_ID`/`TEAM_TMUX`; `isolate_assert` after). team-env hard-exits a
@@ -230,7 +237,9 @@ Detail for each entry: the README section named, a doc, or the script header.
 - Supervisor daemons, pure shell, started and stopped with the team (README
   "Daemon lifecycle"): `bin/api-watchdog.sh` (API-error and usage-limit stalls,
   wedged and prompt-blocked roles; state in `$TEAM_DIR/health/<role>.json`;
-  README "API rate-limit resilience"), `bin/compaction-watchdog.sh` (early
+  types nothing into a role on `config/usage-native.roles` while Claude Code's
+  own usage wait runs; README "API rate-limit resilience"),
+  `bin/compaction-watchdog.sh` (early
   compaction; README "Context cost control"), `bin/tmux-watchdog.sh` (crash
   detection, daemon restarts; README "Crash recovery"),
   `bin/permission-mode-watchdog.sh` (holds the launch permission mode; README
@@ -241,6 +250,18 @@ Detail for each entry: the README section named, a doc, or the script header.
   auditor; recommends, never acts; README "The observer audit").
 - `bin/gates/heavy-work-gate.sh [--label X]`: exits 1 while host RAM or disk/tmp
   headroom is in a warn or freeze band; run it before heavy local work.
+- `bin/heavy-run.sh --label '<what>' -- <command>` (and `--status`): runs a test
+  suite, headless browser or image build in a team-wide slot once memory, load
+  and the host bands allow; `bin/hooks/gate-heavy-run.sh` refuses heavy commands
+  started otherwise; bounds and the heavy list in `config/heavy-runs.conf`.
+- `docs/github-identity.md`: the team on GitHub as an App without admin rights:
+  its logins from one file, approval by instruction, branch protection that lets
+  the App merge only through pull requests; the optional root-run token tool is
+  `tools/github-app-token/`.
+- `bin/gates/required-cases.sh --pr <owner/repo> <n>`: checks the PR body's
+  `## Required cases` block (one line per class of
+  `docs/required-review-cases.md`) before review is requested
+  (`docs/review-ready-pr.md`).
 - From cron: `bin/dreamer.sh` (nightly ledger consolidation, gated on
   `bin/role-activity.sh`) and `bin/night-janitor.sh` (bulk expiry), see
   `docs/dreaming.md`. `bin/capability-probe.sh <probes.conf>` proves the team's

@@ -11,6 +11,7 @@
 # 4. The transcript directory is the cwd with every character other than [A-Za-z0-9] replaced by "-".
 # 5. The nudge gives the session one command to run (touch a request file); with the file present and the pane safe
 #    the watchdog sends /compact; with a draft in the box it waits.
+# 6. A pane showing Claude Code's own usage-wait banner gets nothing typed (no probe, no /compact), logged once.
 # Functions only (COMPACT_TEST_SOURCE=1) against a stand-in tmux; no tmux server, no bus, no page. Scratch lives in
 # one fixed directory, removed on exit; do not run two copies at once.
 set -uo pipefail
@@ -163,5 +164,21 @@ chk "request present, pane safe: /compact sent once" "$(cnt '^1 .*-l /compact ' 
 chk "no /context probe in that cycle" "$(cnt '-l /context' "$S/keys")" "0"
 chk "COMPACT-REQUEST logged" "$(cnt 'w-fable\] COMPACT-REQUEST' "$S/log")" "1"
 [ ! -e "$H/compact-request-w-fable" ] && ok "the request is consumed" || bad "the request file is still there"
+
+echo "== 6: Claude Code's own usage wait: nothing typed"
+# The banner (CLAUDE_CODE_RETRY_WATCHDOG=1) stands where the spinner stood, with no busy marker; a typed /context,
+# /compact or nudge would disturb the wait. A pending compact request waits too.
+native_pane() { printf '%s\n' '● running the suite' '✻ Weekly limit reached · retrying in 3m 0s · attempt 1/300' '────────' '❯' \
+  '────────' '  -- INSERT -- ⏵⏵ bypass permissions on' > "$S/pane.$1"; : > "$S/box.$1"; }
+native_pane 1; : > "$H/compact-request-w-fable"; : > "$S/keys"; : > "$S/log"
+run 'for i in 1 2 3; do process_target w-fable orch-sess:1 0 1; done' >/dev/null
+chk "banner: nothing typed in three passes" "$(cnt '^1 ' "$S/keys")" "0"
+chk "banner: logged once" "$(cnt "w-fable\] skip: Claude Code's own usage wait" "$S/log")" "1"
+[ -e "$H/compact-request-w-fable" ] && ok "banner: the compact request waits" || bad "banner: the compact request was consumed"
+rm -f /tmp/orch-test-compaction-tier-canary/team/health/compact-request-w-fable
+pane 1 '  12% context used'; : > "$S/keys"; : > "$S/log"
+run 'for i in 1 2 3; do process_target w-fable orch-sess:1 0 1; done' >/dev/null
+[ "$(cnt '^1 .*-l /context' "$S/keys")" -ge 1 ] && ok "control: the same role without the banner is probed" || bad "control: no /context typed without the banner"
+chk "control: no skip logged" "$(cnt 'skip: Claude Code' "$S/log")" "0"
 
 [ "$fail" = 0 ] && echo "compaction-watchdog-tier-canary.test: PASS ($n)" || { echo "compaction-watchdog-tier-canary.test: FAIL"; exit 1; }
