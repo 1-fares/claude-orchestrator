@@ -646,6 +646,15 @@ spawning shell's user-session scope, which removes the most common trigger
 (session-cleanup events targeting the spawning shell sweeping the tmux server
 with it).
 
+If you restart a team from a root context (a host supervisor, a systemd unit, a
+root shell), drop to the team user with
+`setpriv --reuid=<uid> --regid=<gid> --init-groups -- bin/start-orchestrator.sh ...`
+(inside `systemd-run --scope` when you want the team in its own scope), never
+with `systemd-run --scope --uid=<uid> --gid=<gid>`, which does not give the
+process the user's supplementary groups. Measured on a live deployment: a team
+restarted that way ran every role without the user's `docker` group, so no role
+could build or start an image.
+
 Per-role context is lost on a crash, but the ledger lets the orchestrator
 re-brief each role on its current unit in a few hundred tokens. Recovery flow
 detail in [`docs/incident-2026-05-26-tmux-scope-cleanup.md`](./docs/incident-2026-05-26-tmux-scope-cleanup.md).
