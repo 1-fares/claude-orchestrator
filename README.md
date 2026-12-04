@@ -505,6 +505,21 @@ prompt. That is safe only in a trusted local environment.
   (`ln -sfn ../../bin/hooks/pre-push .git/hooks/pre-push`) or with
   `git config core.hooksPath bin/hooks`, which disables every other hook in
   `.git/hooks` ([`docs/ENFORCEMENT.md`](./docs/ENFORCEMENT.md)).
+- **Heavy runs.** Test suites, headless browsers and image builds run through
+  [`bin/heavy-run.sh`](./bin/heavy-run.sh) `--label '<what>' -- <command>`. It
+  gives them a few team-wide slots (kernel flocks under `$TEAM_DIR/locks`) and
+  starts a run only when MemAvailable, the 1-minute load and
+  `bin/gates/heavy-work-gate.sh` allow; otherwise the run waits in a
+  first-come queue for at most `HEAVY_MAX_WAIT_S`, then exits 75 and tells the
+  orchestrator. A run that holds its slot long is reported once, and
+  containers it leaves running are named. `heavy-run.sh --status` shows
+  holders, waiters and why each waits. A run with no memory limit on its
+  cgroup path gets a transient user scope (`MemoryMax`, `MemorySwapMax=512M`).
+  Bounds, the heavy list and how the defaults were measured:
+  [`config/heavy-runs.conf`](./config/heavy-runs.conf);
+  `$DEPLOY_DIR/heavy-runs.conf` takes precedence. The PreToolUse hook
+  `bin/hooks/gate-heavy-run.sh` refuses a heavy command started any other way
+  ([`docs/STANDING-RULES.md`](./docs/STANDING-RULES.md) for the wiring).
 
 ### API rate-limit resilience (api-watchdog)
 

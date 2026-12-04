@@ -1,0 +1,20 @@
+[
+ "cd /tmp && cat > notes.md <<'EOF'\n## run\ndocker compose up with changed config image c\nEOF",
+ "cd /tmp && cat > notes.md <<'EOF'\n## run\nyarn test on a1b2c3d4\nEOF",
+ "cd /tmp && cat > notes.md <<'EOF'\n## run\nyarn test on a1b2c3d4 finished about 05:20Z\nEOF",
+ "cd /tmp && cat > notes.md <<'EOF'\n## run\nnpx jest on a1b2c3d4, per-test logs in audit/\nEOF",
+ "cd /tmp && cat > notes.md <<'EOF'\n## run\ndocker build -f img/Dockerfile.combined --t\nEOF",
+ "cd /tmp && cat > notes.md <<'EOF'\n## run\nnpx vitest run src/__tests__/redux/session\nEOF",
+ "cd /tmp && cat > notes.md <<'EOF'\n## run\nyarn test --silent --only n 2\nEOF",
+ "cd /tmp && cat > notes.md <<'EOF'\n## run\ndocker build of the release-candidate head\nEOF",
+ "cd /tmp && cat > notes.md <<'EOF'\n## run\nnpx vitest run  full.log 2\nEOF",
+ "cd /tmp && git commit -q -F - <<'MSG'\nfix: the summary\n\nyarn test: 49 passed, 0 failed\nMSG",
+ "cd /tmp && git commit -q -F - <<'MSG'\nfix: the summary\n\nnpx playwright test: 12 passed\nMSG",
+ "cd /tmp && cat > notes.md <<'EOF'\n## run\n./node_modules/.bin/jest --only s 2\nEOF",
+ "cd /tmp && cat > notes.md <<'EOF'\n## run\ngoogle-chrome --headless dumped the page\nEOF",
+ "cd /tmp && cat > notes.md <<'EOF'\n## run\ndocker-compose up -d, then cypress run\nEOF",
+ "cd /tmp && python3 - <<'EOF'\np='lib/x.py'; s=open(p).read()\na='''def run():\n    npx jest --runInBand\n'''\nassert s.count(a)==1\nopen(p,'w').write(s.replace(a,a+'#'))\nEOF",
+ "cd /tmp && python3 - <<'EOF'\np='tests/x.test.sh'; s=open(p).read()\na='''echo \"6. a run\"\nyarn test --only x\n'''\nopen(p,'w').write(s.replace(a,''))\nEOF",
+ "cd /tmp && python3 - tests/x.test.sh <<'PY'\nimport sys;p=sys.argv[1];s=open(p).read()\nold='''timeout 600 yarn test\n'''\nopen(p,'w').write(s.replace(old,'true'))\nPY",
+ "cd /tmp && python3 - <<'EOF'\ns=open('README.md').read()\ns+='''\ndocker build -t x .\nnpx vitest run\n'''\nopen('README.md','w').write(s)\nEOF"
+]

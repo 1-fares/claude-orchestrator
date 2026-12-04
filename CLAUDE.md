@@ -127,6 +127,13 @@ keep private data out of the tree.
   protected default or production branch, (b) production deploys (see
   `bin/preflight-deploy.sh`), and (c) destructive pushes (force-push, history
   rewrite, branch deletion), each of which still warrants a `question:` first.
+- **Heavy commands go through the queue.** Start a test suite, a headless
+  browser or an image build only as `$ORCH_HOME/bin/heavy-run.sh --label
+  '<what>' -- <command>`, in a background Bash call (the wait for a slot can
+  exceed a foreground call's timeout). Exit 75 means it did not start and the
+  orchestrator has been told; `heavy-run.sh --status` shows the queue. Where
+  `bin/hooks/gate-heavy-run.sh` is wired, a heavy command started any other way
+  is refused.
 - **Tests are isolated, always.** Any test under `bin/tests/` sources
   `bin/tests/lib/isolate.sh` BEFORE `bin/team-env.sh` (throwaway
   `TEAM_RUN_ID`/`TEAM_TMUX`; `isolate_assert` after). team-env hard-exits a
@@ -224,6 +231,10 @@ Detail for each entry: the README section named, a doc, or the script header.
   auditor; recommends, never acts; README "The observer audit").
 - `bin/gates/heavy-work-gate.sh [--label X]`: exits 1 while host RAM or disk/tmp
   headroom is in a warn or freeze band; run it before heavy local work.
+- `bin/heavy-run.sh --label '<what>' -- <command>` (and `--status`): runs a test
+  suite, headless browser or image build in a team-wide slot once memory, load
+  and the host bands allow; `bin/hooks/gate-heavy-run.sh` refuses heavy commands
+  started otherwise; bounds and the heavy list in `config/heavy-runs.conf`.
 - `bin/gates/required-cases.sh --pr <owner/repo> <n>`: checks the PR body's
   `## Required cases` block (one line per class of
   `docs/required-review-cases.md`) before review is requested
