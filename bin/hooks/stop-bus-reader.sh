@@ -8,7 +8,8 @@
 # check lives here.
 #
 # Verdicts (stdout JSON is read by Claude Code; exit is always 0):
-#   listener alive, reader=none  -> block: arm the reader
+#   listener alive, reader=none  -> block: arm the reader (a role whose bus follower died, `status` says
+#                                   follower=dead: the same, with why; Claude Code does not restart a dead monitor)
 #   listener dead (status rc 2)  -> block: start the listener, then arm the reader
 #   reader armed / not a role    -> allow
 #   listener dead, marker present -> allow: a deliberate disconnect (below)
@@ -118,6 +119,8 @@ case "$rc" in
   0)
     case "$out" in
       *"reader=armed"*) exit 0 ;;
+      *"follower=dead"*) log "$role BLOCK follower dead, reader=none ($out)"
+        block "bus follower (the team-bus plugin monitor) is dead and Claude Code does not restart it in this session: run $arm with run_in_background before ending the turn, and keep re-arming it until the role is restarted"; exit 0 ;;
       *"reader=none"*) log "$role BLOCK reader=none ($out)"
         block "bus reader is not armed: run $arm with run_in_background before ending the turn"; exit 0 ;;
     esac ;;

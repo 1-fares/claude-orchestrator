@@ -268,7 +268,10 @@ session joins with a role name, then messages flow peer-to-peer:
 A team role does not keep a `/is c` Monitor armed: it runs one long-lived
 listener and a blocking reader ([`bin/bus-inbox.py`](./bin/bus-inbox.py), loop in
 [`docs/BUS-INBOX.md`](./docs/BUS-INBOX.md)), so an idle role wakes only for a
-message, a 2-hour heartbeat or a dead listener, and never leaves the bus to re-arm.
+message, a 2-hour heartbeat or a dead listener, and never leaves the bus to re-arm. A role can
+instead load the `plugins/team-bus` plugin (two lines in its `role-launch/<role>.args`), whose
+monitor prints each message as it arrives, with nothing to re-arm (`bus-inbox.py follow`;
+"Bus follower" in `docs/BUS-INBOX.md`, with its measured limits and the fallback).
 
 A received message is delivered as a prompt and acted on as an instruction by
 default, with the caution applied to user input: destructive or ambiguous
@@ -1010,6 +1013,7 @@ claude-orchestrator/
 ├── RULES-IN-FORCE.example.md # template for the standing-rules card
 ├── .claude/settings.json     # deny-list (hook wiring example: docs/STANDING-RULES.md)
 ├── config/                   # shipped defaults: mcp-roles.conf, outbound gate lists, privacy lists
+├── plugins/team-bus/         # the bus follower as a Claude Code plugin monitor
 ├── roles/                    # one prompt per role (incl. integrator, communicator)
 │   └── _TEMPLATE.md          # for orchestrator-authored ad-hoc roles
 ├── goals/                    # per-feature briefs (_TEMPLATE.md + curated demos)

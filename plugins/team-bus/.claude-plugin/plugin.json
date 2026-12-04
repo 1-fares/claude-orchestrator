@@ -1,0 +1,5 @@
+{
+  "name": "team-bus",
+  "version": "0.1.0",
+  "description": "Delivers this role's bus inbox as monitor notifications (bin/bus-inbox.py follow). Loaded per role with --plugin-dir from role-launch/<role>.args; the role is named by TEAM_ROLE."
+}

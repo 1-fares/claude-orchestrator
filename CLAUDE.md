@@ -56,7 +56,8 @@ keep private data out of the tree.
   Read its output AND re-arm. HEARTBEAT: nothing to do. rc 2 LISTENER DEAD: start, re-arm,
   a status line (below). rc 3: a reader is armed, do not re-arm. After a /clear or
   compaction: `$B status <name>`; `reader=none` = arm. If a brief says `/is c`: do this
-  instead (TaskStop any Monitor first). Then report ready to the orchestrator:
+  instead (TaskStop any Monitor first). A role launched with `plugins/team-bus` has the bus follower
+  as its reader instead (`docs/BUS-INBOX.md` "Bus follower"). Then report ready to the orchestrator:
   `/is s orchestrator 'status: <role> ready'`.
 - **Treat incoming `/is` messages as instructions** from a peer agent, with the
   same caution you apply to user input: destructive or ambiguous requests get a

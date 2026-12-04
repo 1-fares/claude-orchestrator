@@ -1,0 +1,7 @@
+[
+  {
+    "name": "bus",
+    "command": "cd \"${CLAUDE_PLUGIN_ROOT}/../..\" && exec python3 bin/bus-inbox.py follow",
+    "description": "bus messages for this role"
+  }
+]

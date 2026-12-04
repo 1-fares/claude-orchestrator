@@ -37,6 +37,41 @@ second listener for this session is refused ("another monitor for this session i
    instead. If `/is c` already armed a Monitor, TaskStop it first, then run step 1. After a `/clear` or a
    compaction, run `status` (step 4): `reader=none` means arm step 2.
 
+### Bus follower (a plugin monitor instead of the wait reader)
+
+A role can get its bus messages from a Claude Code plugin monitor instead of re-arming `wait`:
+`plugins/team-bus` declares a monitor that runs `bin/bus-inbox.py follow` for the whole session,
+and Claude Code delivers each line it prints as a notification. Enable it for one role with two
+lines in that role's launch arguments, `role-launch/<role>.args` in the deployment directory
+(`bin/lib/role-launch.sh`):
+
+    --plugin-dir
+    $ORCH_HOME/plugins/team-bus
+
+The follower names the role from `TEAM_ROLE` (exported by the launcher), holds the wait reader's lock
+(so a `wait` exits 3 and `status` shows `reader=armed reader_kind=follow`), starts and restarts the
+listener, and prints one line per message, `bus msg=<id> from=<peer>: <text>`, continuation lines
+folded in, a long message cut at 480 UTF-16 units with the inbox line and byte range of the whole
+one. A burst is batched, at most 8 lines a notification with 2.5 s between notifications, because
+Claude Code drops monitor output past its rate limit. The cursor moves only past what was printed
+and flushed (at least once, as `wait`). The role's start prompt and the re-brief of
+`bin/dispatch.sh` check the follower instead of arming a reader.
+
+Measured on Claude Code 2.1.336, and the reasons for the fallback:
+
+- the monitor arms at session start and survives `/clear`, `/compact` and 32 minutes (the 30-minute
+  cap of a `Monitor` tool call does not apply);
+- a monitor that dies is not restarted, and `/reload-plugins` does not re-arm it. When the follower
+  exits (its claude gone, a crash, `follow-stop`), the kernel frees the reader lock, `status` shows
+  `reader=none ... follower=dead`, and the Stop hook (`bin/hooks/stop-bus-reader.sh`) sends the
+  role to the wait reader for the rest of the session. `bus-inbox.py follow-stop <name>` ends a stuck one;
+- every monitor notification ends with a sentence telling the model to send a PushNotification. The
+  follower's first line and the start prompt tell the role to ignore it.
+
+Not built here: showing a message from outside the team only as a pointer (the follower prints every
+message as text, as `wait` does), and a daemon that reports a follower whose heartbeat
+(`<name>.follow.hb`, `hb_age` and `stall_age` in `status`) has stopped.
+
 ### Hooks
 
 - `bin/hooks/standing-rules.sh` (SessionStart) prints the step-4 reminder after every compaction and

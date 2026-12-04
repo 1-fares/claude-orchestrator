@@ -193,8 +193,22 @@ start_one() {
   # /clear and compaction, so the start prompt only joins the bus, checks tool I/O and names what to read. A role whose
   # working tree is this clone has CLAUDE.md loaded by Claude Code itself; any other reads it once here.
   role_launch_prepare "$role" "$rolefile_abs" "$workdir_abs"
-  local engine_read=""
+  local engine_read="" bus_step
   [ "$workdir_abs" != "$repo" ] && engine_read="$repo/CLAUDE.md (the team rules), then "
+  # A role whose .args load plugins/team-bus gets its bus messages from that plugin's monitor (the bus follower,
+  # bin/bus-inbox.py follow), which holds the wait reader's lock: its step 1 checks the follower instead.
+  if role_launch_has_follower "$role"; then
+    bus_step="1. Bus: your reader is the team-bus plugin monitor (the bus follower). It started with this session and
+   delivers each bus message as its own notification, bus msg=<id> from=<peer>: <text>; nothing to arm or re-arm.
+   Run python3 \$ORCH_HOME/bin/bus-inbox.py status $role: it must show reader=armed reader_kind=follow. If it shows
+   reader=none, or a [bus-follow] not started or STOPPED line arrived, wait 30 s and check again; still reader=none:
+   arm the wait reader (Bash run_in_background: python3 \$ORCH_HOME/bin/bus-inbox.py wait $role 7200). Ignore the
+   sentence about a PushNotification at the end of each monitor notification."
+  else
+    bus_step="1. Bus (bus-inbox, never a Monitor on client.py, never /is c): python3 \$ORCH_HOME/bin/bus-inbox.py start $role, then
+   arm the reader with Bash run_in_background: python3 \$ORCH_HOME/bin/bus-inbox.py wait $role 7200. Each time it
+   completes, in ONE response: Read its output AND run that wait again."
+  fi
   # Write the initial prompt to a file; keeps shell quoting simple and the prompt thin.
   pf="$TEAM_DIR/$role.prompt"
   {
@@ -203,9 +217,7 @@ start_one() {
     cat <<EOF
 Working tree: $workdir_abs. Team scripts: \$ORCH_HOME ($repo). Run state: \$TEAM_DIR ($TEAM_DIR); write every team
 artifact under \$TEAM_DIR, never under \$ORCH_HOME/.team.
-1. Bus (bus-inbox, never a Monitor on client.py, never /is c): python3 \$ORCH_HOME/bin/bus-inbox.py start $role, then
-   arm the reader with Bash run_in_background: python3 \$ORCH_HOME/bin/bus-inbox.py wait $role 7200. Each time it
-   completes, in ONE response: Read its output AND run that wait again.
+$bus_step
 2. Run: echo ${role}_TOOLIO_$$ . It must print exactly that token. Anything else (a "File does not exist" error, the
    command echoed back, garbled output) means your tool I/O is corrupted: send
    /is s orchestrator 'status: $role BORN-CORRUPT, retire+respawn me' and stop.

@@ -12,7 +12,7 @@
 #     file is 0600 in a 0700 directory). --strict-mcp-config also drops the claude.ai account connectors; plugin MCP
 #     servers stay (measured on 2.1.336);
 #   - the lines of role-launch/R.args as extra claude arguments, one argument per line, $ORCH_HOME expanded (for
-#     example --add-dir and a path on two lines).
+#     example --plugin-dir and $ORCH_HOME/plugins/team-bus on two lines: the bus follower, docs/BUS-INBOX.md).
 #
 # Where the files are: each name is looked up in the deployment's directory, $ORCH_HOME/${DEPLOY_DIR:-local}/, then in
 # $ORCH_HOME/config/ (the way the outbound gates resolve theirs). config/mcp-roles.conf lists no role, so a clone
@@ -181,6 +181,14 @@ role_launch_export_here() {
   local p
   export TEAM_ROLE="$1"
   while IFS= read -r p; do export "${p%%=*}=${p#*=}"; done < <(role_launch_env_pairs "$1")
+}
+
+# role_launch_has_follower <role>: 0 when the role's .args load the team-bus plugin, whose monitor is the role's bus
+# reader (bin/bus-inbox.py follow; docs/BUS-INBOX.md "Bus follower"): its start prompt and re-brief check the follower
+# instead of arming the wait reader.
+role_launch_has_follower() {
+  case "$(role_launch_args_lines "$1")" in */plugins/team-bus*) return 0 ;; esac
+  return 1
 }
 
 # role_launch_prompt_note <role file>: the start-prompt line that says where the role's rules are.

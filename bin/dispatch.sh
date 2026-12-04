@@ -95,8 +95,13 @@ exec 8>>"$TEAM_DIR/.dispatch-$role.lock"
 flock -w 60 8 || { echo "dispatch: $role: another dispatch to $role is still running" >&2; exit 1; }
 
 digest_path="$TEAM_DIR/digests/$role.md"
+# A role whose bus reader is the plugin monitor (bin/lib/role-launch.sh) keeps it through /clear: the re-brief says so.
+follow=""
+if declare -F role_launch_has_follower >/dev/null 2>&1 || . "$repo/bin/lib/role-launch.sh" 2>/dev/null; then
+  role_launch_has_follower "$role" && follow=follow
+fi
 if [ "$only" = 1 ]; then
-  rebrief="$(boundary_rebrief_text "$role" "$digest_path" "$brief")"
+  rebrief="$(boundary_rebrief_text "$role" "$digest_path" "$brief" "$follow")"
   if [ "$dry" = 1 ]; then echo "dispatch: $role: would type the re-brief: $rebrief"; exit 0; fi
   if type_rebrief "$rebrief"; then
     log "REBRIEF role=$role unit=${unit:--} brief=$brief (re-brief only)"
@@ -113,7 +118,7 @@ if [ "$brc" != 0 ]; then send_bus "no clear: $why"; exit $?; fi
 if [ "$dry" = 1 ]; then echo "dispatch: $role: would clear and re-brief ($why); brief $brief"; exit 0; fi
 digest="$("${DISPATCH_DIGEST:-$repo/bin/role-digest.sh}" "$role" 2>/dev/null | tail -1)"
 if [ -z "$digest" ] || [ ! -f "$digest" ]; then send_bus "no clear: the digest could not be written"; exit $?; fi
-rebrief="$(boundary_rebrief_text "$role" "$digest" "$brief")"
+rebrief="$(boundary_rebrief_text "$role" "$digest" "$brief" "$follow")"
 
 sid0="$(pane_sid)"
 if ! ti_send "$target" "/clear"; then
