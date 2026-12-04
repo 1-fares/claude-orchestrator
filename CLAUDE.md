@@ -222,6 +222,10 @@ Detail for each entry: the README section named, a doc, or the script header.
   auditor; recommends, never acts; README "The observer audit").
 - `bin/gates/heavy-work-gate.sh [--label X]`: exits 1 while host RAM or disk/tmp
   headroom is in a warn or freeze band; run it before heavy local work.
+- `bin/gates/required-cases.sh --pr <owner/repo> <n>`: checks the PR body's
+  `## Required cases` block (one line per class of
+  `docs/required-review-cases.md`) before review is requested
+  (`docs/review-ready-pr.md`).
 - From cron: `bin/dreamer.sh` (nightly ledger consolidation, gated on
   `bin/role-activity.sh`) and `bin/night-janitor.sh` (bulk expiry), see
   `docs/dreaming.md`. `bin/capability-probe.sh <probes.conf>` proves the team's

@@ -328,6 +328,20 @@ watchdogs). Nothing calls it automatically; it is available for a role or a
 brief's `verify:` line to run before heavy local work, for example
 `bin/gates/heavy-work-gate.sh --label "full suite" && npm test`.
 
+**Required review cases.** The implementer's skeptic sub-agents review a change
+against a fixed list of case classes
+([`docs/required-review-cases.md`](./docs/required-review-cases.md): existing
+data and callers, access and tenant scope, every path applying the same rule,
+client state after a failed request, dates, money, retries, concurrency and so
+on), and the PR body records the result in a `## Required cases` block: one
+line per class, either `covered: <changed test file>::<test name>` or
+`n/a: <reason>`.
+[`bin/gates/required-cases.sh --pr <owner/repo> <n>`](./bin/gates/required-cases.sh)
+checks the block's form against the PR's changed files before review is
+requested (`docs/review-ready-pr.md`); PRs created before a configured cut-over,
+promotion PRs and Markdown or lock-only PRs are exempt
+(`config/required-cases.conf`).
+
 ### A run, end to end
 
 1. You start the orchestrator (`bin/run.sh`) and state the goal in any form.
