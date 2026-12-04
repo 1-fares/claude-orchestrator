@@ -7,8 +7,10 @@ maintains it as the source of truth, so state survives compaction and restarts.
 so two runs in one clone never share a ledger. One section per unit. Keep the
 machine-readable keys (`owner:`, `status:`, etc.) on their own lines.
 
-`status` values: `todo`, `assigned`, `acked`, `in-progress`, `blocked-on:<role>`,
-`review`, `integrating`, `done`, `deferred`.
+`status` values: `todo`, `assigned`, `acked`, `in-progress`, `paused` (set aside
+for another unit; its owner still holds its context), `blocked-on:<role>`,
+`review`, `integrating`, `done`, `deferred`. `bin/dispatch.sh` never clears a role
+that owns a unit in any of `assigned` to `integrating`, `paused` included.
 
 When a unit is rejected (verify/scope/review fails), comes back partial, or
 turns out to be larger than scoped, the remaining work is never dropped: add a

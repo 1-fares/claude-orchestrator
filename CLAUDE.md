@@ -208,6 +208,10 @@ Detail for each entry: the README section named, a doc, or the script header.
   `status:` lines). `bin/team-broadcast.sh`:
   inject to all roles from outside (honors `pause:`/`resume:`/`priority:`).
   `bin/team-logs.sh`: per-role history from the bus.
+- `bin/dispatch.sh <role> <brief>`: the orchestrator's one dispatch path; clears and
+  re-briefs a role at a unit boundary (`bin/lib/boundary.sh`, digest from
+  `bin/role-digest.sh`, roles listed in `config/clear-at-dispatch.roles`), else sends the
+  brief on the bus (README "Clear at the next dispatch").
 - `bin/verify-unit.sh`, `bin/check-scope.sh`: the gates. `bin/team-env.sh`: bus
   port, tmux session and `$TEAM_DIR`, per run when `TEAM_RUN_ID` is set (README
   "Parallel runs in one clone").

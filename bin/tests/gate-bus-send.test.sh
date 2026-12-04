@@ -3,7 +3,8 @@
 #   Gate: a worker's progress line to the orchestrator (status, started, ack, release, grant) is refused, in the forms
 #   a model writes a send in; `status: <role> ready`, BORN-CORRUPT, done:, question:, blocked:, answer:, other
 #   recipients, file pointers and run-time texts pass; the orchestrator itself and a session with no role are not
-#   gated; malformed input fails open.
+#   gated by that rule; malformed input fails open. The orchestrator's raw "dispatch" line is refused (bin/dispatch.sh is
+#   the path).
 #   status-line.sh: writes "<UTC> <role> <text>" to $TEAM_DIR/status/<role>.log, names the role from TEAM_ROLE or an
 #   ancestor in $TEAM_DIR/active, refuses without one, flattens newlines, rotates past the cap; --latest and --tail read.
 # Pure: hook payloads on stdin and a scratch TEAM_DIR at one literal path; no tmux, no bus.
@@ -62,6 +63,14 @@ passes orchestrator "$S --to implementer1 --text 'status: anyone?'" "the orchest
 passes "" "$S --to orchestrator --text 'status: x'" "no team role"
 r="$(printf '{not json' | TEAM_ROLE=implementer1 bash "$G" 2>/dev/null; echo "rc=$?")"; [ "$r" = rc=0 ] && ok "malformed input fails open" || bad "malformed input" "$r"
 gate implementer1 "$S --to orchestrator --text 'status: unbalanced"; [ $? = 0 ] && ok "unbalanced quotes fail open" || bad "unbalanced quotes"
+
+echo "2b. the orchestrator dispatches only through bin/dispatch.sh"
+refused orchestrator "$S --to implementer1 --text 'dispatch U7: brief /x/U7.md'" "a raw dispatch line"
+case "$err" in *"bin/dispatch.sh <role> <brief file>"*"Nothing in this Bash call was run"*) ok "the refusal names bin/dispatch.sh" ;; *) bad "dispatch refusal text" "$err" ;; esac
+refused orchestrator "$S --to=tester1 --text='  Dispatch: run the suite'" "any case, leading spaces, --opt=value"
+passes orchestrator "$S --to implementer1 --text 'dispatched units are in the ledger'" "the word must end (dispatched)"
+passes orchestrator "$S --to implementer1 --text 'answer: yes, go ahead'" "other orchestrator lines"
+passes implementer1 "$S --to tester1 --text 'dispatch note for you'" "a worker is not held to the dispatch rule"
 
 echo "3. the role from \$TEAM_DIR/active when TEAM_ROLE is unset"
 printf '%s\t@1\ttester2\n' "$$" > "$TEAM_DIR/active"

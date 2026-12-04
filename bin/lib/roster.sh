@@ -136,7 +136,7 @@ refile_unit() {
 }
 
 # Print the unit ids currently owned by a role AND in an active (in-flight)
-# state, one per line. Active = assigned, acked, in-progress, review,
+# state, one per line. Active = assigned, acked, in-progress, paused, review,
 # integrating, or any blocked-on:* . (todo/done/deferred/- are NOT in-flight.)
 # owner: and status: may appear in either order within a unit block, so decide
 # per block at the next header / EOF.
@@ -149,7 +149,7 @@ in_flight_units_for_role() {
           (active[status] || status ~ /^blocked-on/)) print unit
     }
     BEGIN {
-      split("assigned acked in-progress review integrating", a, " ")
+      split("assigned acked in-progress paused review integrating", a, " ")
       for (i in a) active[a[i]] = 1
     }
     /^## unit:/ {

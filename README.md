@@ -690,6 +690,40 @@ Per-role context is lost on a crash, but the ledger lets the orchestrator
 re-brief each role on its current unit in a few hundred tokens. Recovery flow
 detail in [`docs/incident-2026-05-26-tmux-scope-cleanup.md`](./docs/incident-2026-05-26-tmux-scope-cleanup.md).
 
+### Clear at the next dispatch
+
+A worker that has finished a unit still carries that unit's context into the next one,
+and every call of the next unit pays for it until a compaction. The orchestrator hands
+out every unit with [`bin/dispatch.sh`](./bin/dispatch.sh) `<role> <brief> [--unit U]
+[--note '...']`; a raw bus line starting `dispatch` is refused by
+`bin/hooks/gate-bus-send.sh`. When the role is listed in
+[`config/clear-at-dispatch.roles`](./config/clear-at-dispatch.roles) (or the deployment's
+copy; the shipped file lists none) and [`bin/lib/boundary.sh`](./bin/lib/boundary.sh)
+finds it at a unit boundary, the script writes a digest
+([`bin/role-digest.sh`](./bin/role-digest.sh): units it owns, the git trees it used,
+background jobs, last bus lines; under 3 KB) to `$TEAM_DIR/digests/<role>.md`, types
+`/clear` into its pane and then a one-line re-brief naming the digest and the brief. The
+role's rules are in its system prompt (see "Role launch"), which a `/clear` keeps.
+Otherwise the brief goes out on the bus as before, and the script says why.
+
+The boundary is read from durable state, never from the role's memory, and an unknown
+state fails: the pane shows no busy marker and an empty input box; the transcript has not
+changed for 60 s (`BOUNDARY_IDLE_S`); the last call's context is at least 100k tokens
+(`CLEAR_MIN_TOKENS`; below that a clear gains little); the role's inbox is fully delivered;
+api-watchdog has no stall on it; no unit it owns is assigned, in progress, `paused`, in
+review, integrating or blocked; its last question to a peer is answered (24 h); no
+background Bash job besides the bus reader runs under it; and the git trees it used have no
+uncommitted tracked change. The orchestrator is never cleared by this path.
+
+The clear is driven synchronously by `dispatch.sh` with the observed typing of
+`bin/lib/tmux-input.sh` (it refuses a menu, a dialog or typed text, and confirms each
+submit). If `/clear` cannot be typed, nothing happened and the bus line goes out. If
+`/clear` went in and the re-brief did not, the script says so and exits 1;
+`--rebrief-only` types the re-brief alone. Every path is a line in
+`$TEAM_DIR/dispatch.log`. Not built yet: clearing an idle worker at a boundary from the
+compaction watchdog instead of compacting it, and driving the clear from a supervisor
+daemon rather than from the orchestrator's own call.
+
 ### Context cost control (compaction-watchdog)
 
 Claude Code only auto-compacts a session when its context approaches the window
@@ -999,6 +1033,7 @@ claude-orchestrator/
 │   ├── observer.sh observer-github-groundtruth.sh dreamer.sh night-janitor.sh
 │   ├── notify-operator.sh bus-send.py privacy-scan.sh
 │   ├── new-goal.sh new-project.sh worktree.sh unit-start.sh
+│   ├── dispatch.sh role-digest.sh status-line.sh role-cap-exec.sh
 │   ├── verify-unit.sh check-scope.sh preflight-deploy.sh rotate-team-logs.sh
 │   └── team-status.sh team-watch.sh team-broadcast.sh team-logs.sh inbox.sh
 └── .team-<run-id>/           # transient per-run: ledger, briefs, active record, logs

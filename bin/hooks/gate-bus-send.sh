@@ -3,6 +3,8 @@
 #   - progress to a file: a team role other than the orchestrator may not send a status, started, ack, release or
 #     grant line to the orchestrator; it writes it with bin/status-line.sh instead. `status: <role> ready` and
 #     `status: <role> BORN-CORRUPT` pass, as do done:, question:, blocked: and answer:.
+#   - dispatch through bin/dispatch.sh: the orchestrator may not send a raw bus line starting with "dispatch";
+#     bin/dispatch.sh clears and re-briefs a role at a unit boundary, else sends that line itself.
 # Why: every bus message to the orchestrator is a turn over its whole context, and a prompt rule against routine
 # progress ("status is pull, not push") did not hold; the gate makes it a mechanism.
 # Wire it at user level (a worker's project dir is its working tree, not this clone), matcher Bash. Fails open: only

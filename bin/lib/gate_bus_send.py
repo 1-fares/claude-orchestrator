@@ -13,6 +13,11 @@ self-check, when the bus is the one channel left), every other prefix (done:, qu
 other recipient, a `--file` pointer, and a text the gate cannot read before it runs (`"$(cat f)"`, a variable not
 assigned in the same command). `NAME=...` assigned earlier in the same command is expanded.
 
+Rule (dispatch through bin/dispatch.sh): the orchestrator does not hand out a unit with a raw bus send. A send from
+the orchestrator (any recipient) whose text starts with the word `dispatch` is refused and the refusal names
+bin/dispatch.sh, which clears and re-briefs a role at a unit boundary and otherwise sends that same line itself. A
+rule in a prompt ("dispatch only through the script") is read and not applied under pressure; this makes it the path.
+
 The role is $TEAM_ROLE (the launcher exports it for every role; hooks inherit it), else the first ancestor pid listed
 in $TEAM_DIR/active. No role: not a team session, allowed. Fails open (exit 0) on malformed input or an internal error.
 """
@@ -40,6 +45,14 @@ MSG_PROGRESS = ("BLOCKED (bus progress to a file): a `{word}` line to the orches
                 "with bin/team-status.sh or status-line.sh --latest). Over the bus to the orchestrator send only what "
                 "it must act on: done:, question:, blocked:, answer:; 'status: {role} ready' once per start and "
                 "'status: {role} BORN-CORRUPT' also pass. Nothing in this Bash call was run.")
+
+
+DISPATCH = re.compile(r"dispatch(?![A-Za-z0-9_-])", re.I)
+MSG_DISPATCH = ("BLOCKED (dispatch through bin/dispatch.sh): hand a unit to a role with "
+                "$ORCH_HOME/bin/dispatch.sh <role> <brief file> [--unit <UNIT>] [--note '<short text>'], not a raw "
+                "bus line. At a unit boundary it clears the role and re-briefs it with its digest and the brief, so "
+                "the next unit does not carry the last one's context; otherwise it sends this same dispatch line on "
+                "the bus. Nothing in this Bash call was run.")
 
 
 def role():
@@ -234,7 +247,12 @@ def sends(text, env=None, depth=0):
 
 def check(command, own):
     """The refusal message for command run by role own, or "" when it passes."""
-    if own and own != TARGET:
+    if own == TARGET:
+        for _to, txt, _every in sends(command):
+            if DISPATCH.match(txt.lstrip(" \t\r\n'\"`")):
+                return MSG_DISPATCH
+        return ""
+    if own:
         for to, txt, every in sends(command):
             if to_orchestrator(to, every):
                 word = progress_word(txt, own)

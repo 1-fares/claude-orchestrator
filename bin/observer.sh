@@ -186,7 +186,7 @@ gather_metrics() {
       | awk '{
           tok=$1
           if (tok ~ /^blocked-on:/) tok="blocked-on"
-          if (tok=="todo"||tok=="assigned"||tok=="acked"||tok=="in-progress"||tok=="blocked-on"||tok=="review"||tok=="integrating"||tok=="done"||tok=="deferred")
+          if (tok=="todo"||tok=="assigned"||tok=="acked"||tok=="in-progress"||tok=="paused"||tok=="blocked-on"||tok=="review"||tok=="integrating"||tok=="done"||tok=="deferred")
             c[tok]++
           else
             unp++
