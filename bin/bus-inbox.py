@@ -509,13 +509,13 @@ def wait(name: str, max_s: float) -> int:
                 p.cursor.write_text(str(cur + len(out)))
             if not _alive(p, name):   # the lines may include the pump's own exit line: say DEAD, rc 2
                 print(f"[bus-inbox] LISTENER DEAD for {name}: run `bus-inbox.py start {name}`, re-arm "
-                      f"wait, and send a status: line to the orchestrator")
+                      f"wait, and record it with bin/status-line.sh (not a bus status: line)")
                 sys.stdout.flush()
                 return 2
             return 0
         if not _alive(p, name):
             print(f"[bus-inbox] LISTENER DEAD for {name}: run `bus-inbox.py start {name}`, re-arm wait, "
-                  f"and send a status: line to the orchestrator")
+                  f"and record it with bin/status-line.sh (not a bus status: line)")
             return 2
         if time.monotonic() - t0 >= max_s:
             print(f"[bus-inbox] HEARTBEAT {name}: no message in {max_s:g}s, listener alive")

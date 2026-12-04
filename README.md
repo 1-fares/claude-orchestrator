@@ -261,7 +261,7 @@ session joins with a role name, then messages flow peer-to-peer:
 ```
 /is c orchestrator
 /is s implementer1 --file $TEAM_DIR/tasks/parser.md  # assign a unit (file pointer)
-/is s orchestrator 'status: parser done; verify green'
+/is s orchestrator 'done: parser; verify green'
 /is b 'standup: where is everyone?'                # broadcast to all roles
 ```
 
@@ -272,8 +272,14 @@ message, a 2-hour heartbeat or a dead listener, and never leaves the bus to re-a
 
 A received message is delivered as a prompt and acted on as an instruction by
 default, with the caution applied to user input: destructive or ambiguous
-requests draw a `question:` first. Reply prefixes (`status:`, `done:`,
-`answer:`, `question:`) let the orchestrator route replies. Each clone gets its
+requests draw a `question:` first. Reply prefixes (`done:`, `question:`,
+`blocked:`, `answer:`) let the orchestrator route replies. Progress does not go on
+the bus: a role writes it with [`bin/status-line.sh`](./bin/status-line.sh) to
+`$TEAM_DIR/status/<role>.log`, the orchestrator reads it in `bin/team-status.sh`,
+and the PreToolUse gate [`bin/hooks/gate-bus-send.sh`](./bin/hooks/gate-bus-send.sh)
+refuses a `status`, `started`, `ack`, `release` or `grant` line to the orchestrator
+(`status: <role> ready` at join passes). Every bus message to the orchestrator is a
+turn over its whole context; routine progress was about half of them. Each clone gets its
 own bus port and tmux session (derived in
 [`bin/team-env.sh`](./bin/team-env.sh)), so several teams in one clone or
 several clones on one machine never collide on the flat bus namespace.

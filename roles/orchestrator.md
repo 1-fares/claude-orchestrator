@@ -166,6 +166,13 @@ recorded in the ledger is the primary path.
 - **Drain the inbox in batches.** When several `/is` messages are queued, process
   them all in one turn and act once, rather than one full-context turn per
   message. Most inbound is `done:`/`answer:`; acknowledge in bulk.
+- **Progress is in the status files, not your inbox.** Workers record progress
+  with `bin/status-line.sh` (`$TEAM_DIR/status/<role>.log`); a gate refuses
+  their `status:`, `started`, `ack`, `release` and `grant` lines to you, so only
+  done, question, blocked and answer lines, alarms and incoming work wake you.
+  When you need to know where a role is, read `bin/team-status.sh` (newest line
+  per role) or `bin/status-line.sh --tail <role>`; do not ask for a status
+  message.
 - **Checkpoint, then clear, on a long run.** After a long burst of back-to-back
   work with no immediately-pending reply, and especially if you notice repeated
   auto-compactions, reset cleanly: (1) flush everything load-bearing to disk

@@ -15,8 +15,9 @@ second listener for this session is refused ("another monitor for this session i
    Then act on what you read:
    - `[inter-session msg=... from="X"] <text>` lines: messages, same reaction rules as before.
    - `[bus-inbox] HEARTBEAT ...`: nothing arrived; do nothing else, no reply.
-   - exit code 2 / `[bus-inbox] LISTENER DEAD`: run step 1, re-arm step 2, then
-     `/is s orchestrator 'status: <your-name> listener restarted <date -u +%H:%M:%SZ>'`.
+   - exit code 2 / `[bus-inbox] LISTENER DEAD`: run step 1, re-arm step 2, then record it:
+     `$ORCH_HOME/bin/status-line.sh 'listener restarted'` (a status line, not a bus message:
+     `bin/hooks/gate-bus-send.sh` refuses a `status:` line to the orchestrator).
    - exit code 3 / `READER ALREADY RUNNING`: a reader is already armed; do NOT arm another. Nothing was
      read by this one, nothing is lost.
    - exit code 4: stdout failed; nothing was consumed. Re-arm step 2 (the next reader gets the lines).
@@ -59,7 +60,8 @@ team role listens through bus-inbox instead, so where the two differ, this docum
 - An `already running` line from the skill names a `listener_pid`. That is this session's own
   bus-inbox listener: never kill it.
 - Rename (`/is r <new>`): TaskStop the reader, disconnect (`/is d`), then step 1 and step 2 with
-  `<new>`, then `/is s orchestrator 'status: <old> is now <new>'`.
+  `<new>`, then `/is s orchestrator 'answer: <old> is now <new>'` (a rename is done on the
+  orchestrator's word, so the reply is an answer).
 - Disconnect (`/is d`): only when the orchestrator says so. TaskStop the reader first. The
   `LISTENER DEAD` that follows a deliberate disconnect is expected: do not restart the listener.
   After the disconnect, run `touch "${BUS_INBOX_DIR:-$TEAM_DIR/bus-inbox}/<name>.disconnected"`:

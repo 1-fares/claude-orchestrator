@@ -4,6 +4,8 @@
 # messages.log for each role's last message. No bus auth needed, so it runs from
 # anywhere (the orchestrator can also run /is list for the live bus roster).
 #
+# Ends with the newest progress line per role (bin/status-line.sh): roles record progress there, not on the bus.
+#
 # Usage: bin/team-status.sh           # wide desktop output
 #        bin/team-status.sh --mobile  # compact ~40-col output for a phone
 
@@ -106,3 +108,6 @@ while IFS=$'\t' read -r pid wid role; do
   fi
   printf '%-14s %-8s %-6s %-8s %-7s %-9s %s\n' "$role" "$pid" "$alive" "$win" "$idle" "$(health_of "$role")" "$(last_msg "$role")"
 done < "$active"
+echo
+echo "progress (bin/status-line.sh --latest; one role: bin/status-line.sh --tail <role>):"
+STATUS_LINE_DIR="$TEAM_DIR/status" bash "$repo/bin/status-line.sh" --latest | sed 's/^/  /'

@@ -122,7 +122,7 @@ case "$rc" in
         block "bus reader is not armed: run $arm with run_in_background before ending the turn"; exit 0 ;;
     esac ;;
   2) log "$role BLOCK listener dead ($out)"
-     block "bus listener is DEAD: run python3 $q start $role, then $arm with run_in_background, and send a status: line to the orchestrator"; exit 0 ;;
+     block "bus listener is DEAD: run python3 $q start $role, then $arm with run_in_background, and record it with $(printf '%q' "$here/bin/status-line.sh") 'listener restarted'"; exit 0 ;;
   124) log "$role status timed out after ${TMO}s: allowed (fail open)"; exit 0 ;;
 esac
 log "$role status rc=$rc unparsed: allowed (fail open): $(printf '%s' "$out" | head -c 200)"

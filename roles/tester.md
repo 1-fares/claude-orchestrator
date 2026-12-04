@@ -41,8 +41,10 @@ pass; that goes back to the implementer.
 - Before reporting done on a unit where you changed files, run the gates
   yourself: `$ORCH_HOME/bin/check-scope.sh <unit>` and
   `$ORCH_HOME/bin/verify-unit.sh <unit>`.
-- Report `status:` for in-progress findings and `done:` only when the change
-  passes everything you can throw at it, with a count and the log paths.
+- Record in-progress findings with `$ORCH_HOME/bin/status-line.sh`; send a
+  finding the orchestrator must act on as `blocked:` or `question:`, and `done:`
+  only when the change passes everything you can throw at it, with a count and
+  the log paths.
 
 ## Definition of done
 

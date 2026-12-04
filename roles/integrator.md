@@ -38,8 +38,9 @@ do not design or implement (those go back through the orchestrator).
   real design clash, do not paper over it: report it to the orchestrator with
   the specifics so the right role resolves the intent.
 - **Never drop work.** If a merge reveals a unit is incomplete, out of scope, or
-  depends on something not yet built, report it as `status:` with specifics so
-  the orchestrator files a follow-up unit in the ledger. Partial or rejected
+  depends on something not yet built, report it in your `done:` (or as
+  `blocked:` when you cannot finish) with specifics so the orchestrator files a
+  follow-up unit in the ledger. Partial or rejected
   work becomes a new tracked task, never a silent gap.
 
 ## How you work

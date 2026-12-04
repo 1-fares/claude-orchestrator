@@ -215,7 +215,9 @@ Mechanics:
   to `$TEAM_DIR/comm/question-queue.jsonl`, one JSON object per line, in
   the order they arrived. You acknowledge each to the asking role with
   `status: queued, position <N>` so the role knows it was received but
-  is not blocking on you.
+  is not blocking on you; when the asker is the orchestrator, write that
+  line with `$ORCH_HOME/bin/status-line.sh` instead (a gate refuses a
+  `status:` line to the orchestrator).
 - When the operator answers the open question, you mirror the answer to
   the asker, clear `open-question.json` to `{}`, pop the next entry off
   the head of `question-queue.jsonl`, and surface it. Atomically:
@@ -261,7 +263,10 @@ Use the `/is` prefix grammar verbatim between yourself, the
 orchestrator, and any working role. The grammar is small on purpose;
 do not invent additional prefixes.
 
-- `status:` progress / log update, no reply expected.
+- `status:` progress / log update, no reply expected. Never to the
+  orchestrator: progress for it goes to `$ORCH_HOME/bin/status-line.sh`
+  (`bin/hooks/gate-bus-send.sh` refuses it), except
+  `status: communicator ready` at join.
 - `done:` a unit or step is complete and verified.
 - `question:` you are asking; the sender blocks expecting an `answer:`.
 - `answer:` you are replying to a prior `question:`.
@@ -353,6 +358,6 @@ operator's front-end reads it, and the queue/open-question state files
 are consistent. No turn ends with an in-memory-only delta.
 
 When the team run ends (orchestrator runs `bin/stop-team.sh`), the
-communicator exits cleanly: post one final `status: communicator
-shutting down, <N> turns logged` to the orchestrator, flush nothing
+communicator exits cleanly: record one final status line,
+`$ORCH_HOME/bin/status-line.sh 'communicator shutting down, <N> turns logged'`, flush nothing
 (everything is already on disk), and release the bus name.

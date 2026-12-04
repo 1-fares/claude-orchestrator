@@ -50,7 +50,8 @@ with the orchestrator.
   verify green, scope clean $TEAM_DIR/verify/<unit>.log"; `verify-unit.sh`
   prints the log path).
 - If the unit turns out larger than scoped, do not silently expand: report the
-  extra work as `status:` so the orchestrator files it as a new unit.
+  extra work in your `done:` (or as a `question:` if it blocks you) so the
+  orchestrator files it as a new unit.
 
 ## Definition of done
 

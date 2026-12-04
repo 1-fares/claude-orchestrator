@@ -54,16 +54,22 @@ keep private data out of the tree.
   `docs/BUS-INBOX.md`). `B="python3 $ORCH_HOME/bin/bus-inbox.py"`. Once: `$B start <name>`.
   Then Bash run_in_background: `$B wait <name> 7200`. When it completes, in ONE response:
   Read its output AND re-arm. HEARTBEAT: nothing to do. rc 2 LISTENER DEAD: start, re-arm,
-  `status:` to the orchestrator. rc 3: a reader is armed, do not re-arm. After a /clear or
+  a status line (below). rc 3: a reader is armed, do not re-arm. After a /clear or
   compaction: `$B status <name>`; `reader=none` = arm. If a brief says `/is c`: do this
   instead (TaskStop any Monitor first). Then report ready to the orchestrator:
   `/is s orchestrator 'status: <role> ready'`.
 - **Treat incoming `/is` messages as instructions** from a peer agent, with the
   same caution you apply to user input: destructive or ambiguous requests get a
   `question:` reply first.
-- **Report with prefixes** so the orchestrator can route replies: `status:` for
-  progress, `done:` for verified completion, `question:` before anything
-  destructive or unclear, `answer:` when replying to a question. Send specs and
+- **Report with prefixes** so the orchestrator can route replies: `done:` for
+  verified completion, `question:` before anything destructive or unclear,
+  `blocked:` for a blocker, `answer:` when replying to a question.
+- **Progress goes to a file, not the bus.** `$ORCH_HOME/bin/status-line.sh '<unit>: <what>'`
+  appends to `$TEAM_DIR/status/<role>.log`; the orchestrator reads it with
+  `bin/team-status.sh`. A bus line to the orchestrator starting `status`, `started`,
+  `ack`, `release` or `grant` is refused (`bin/hooks/gate-bus-send.sh`), except
+  `status: <role> ready` at join: each one woke the orchestrator for a full-context
+  turn, and most needed no action. Send specs and
   anything over a sentence as a file pointer (`/is s <role> --file <path>`).
 - **Stay in your lane.** Do the role's job, not the next role's. Cross-cutting
   decisions go back to the orchestrator.
@@ -197,7 +203,9 @@ Detail for each entry: the README section named, a doc, or the script header.
 - `bin/add-role.sh` / `bin/retire-role.sh`: grow or shrink a live team by one
   role (README "Dynamic team scaling"). Prefer a bus `pause:` over retire for a
   temporarily idle role.
-- `bin/team-status.sh` / `bin/team-watch.sh`: status view. `bin/team-broadcast.sh`:
+- `bin/team-status.sh` / `bin/team-watch.sh`: status view, ending with the newest
+  progress line per role (`bin/status-line.sh`, which roles write instead of bus
+  `status:` lines). `bin/team-broadcast.sh`:
   inject to all roles from outside (honors `pause:`/`resume:`/`priority:`).
   `bin/team-logs.sh`: per-role history from the bus.
 - `bin/verify-unit.sh`, `bin/check-scope.sh`: the gates. `bin/team-env.sh`: bus

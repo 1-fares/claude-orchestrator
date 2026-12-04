@@ -35,16 +35,18 @@ below applies to every role.)
 
 ## How you work
 
-- Coordinate over the `/is` bus with `done:` / `question:` / `answer:` prefixes
-  so the orchestrator can route replies; report a blocker as a `question:`.
-- **Status is pull, not push.** Do NOT send routine per-step `status:` pings to
-  the orchestrator: each forces a full-context turn on the hub for no decision.
-  The orchestrator tracks liveness via `/is list` and the watchdog health files
-  (both pull). Keep only `status: <role> ready` at join, `status: <role>
-  listener restarted <time>` after a bus-inbox `LISTENER DEAD`
-  (`docs/BUS-INBOX.md`), and `status: resumed <task>` after a rate-limit
-  recovery; everything else is `done:` / `question:` / `answer:`. Coordinate routine handoffs peer-to-peer; escalate to
-  the orchestrator only for cross-lane decisions and the outside world.
+- Coordinate over the `/is` bus with `done:` / `question:` / `blocked:` /
+  `answer:` prefixes so the orchestrator can route replies.
+- **Progress goes to your status file, not the bus.** Every bus message to the
+  orchestrator forces a full-context turn on the hub. Record each step someone
+  may want to look up later with `$ORCH_HOME/bin/status-line.sh '<unit>: <what>'`
+  (a listener restart after a bus-inbox `LISTENER DEAD`, a resume after a rate
+  limit, a stage reached); the orchestrator reads it with `bin/team-status.sh`.
+  A bus line to the orchestrator starting `status`, `started`, `ack`, `release`
+  or `grant` is refused by a gate (`bin/hooks/gate-bus-send.sh`); only
+  `status: <role> ready` at join passes. Coordinate routine handoffs
+  peer-to-peer; escalate to the orchestrator only for cross-lane decisions and
+  the outside world.
 - A successful `/is` send prints `sent -> <to> (<n> chars)`. Empty output from a
   send means it did NOT run; do not re-verify a send that confirmed.
 - **Sender owns the signal reaching the consumer.** When you clear a gate

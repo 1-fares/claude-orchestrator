@@ -97,7 +97,7 @@ ensure_role_file() {
     sed "s/{{ROLE}}/$base/g" "$tpl" > "$f"
     echo "auto-created roles/$base.md from _TEMPLATE.md (generic role; refine as needed)" >&2
   else
-    printf '# Role: %s\n\nYou are the "%s" on an orchestrated Claude Code team. Bring the expertise of a\nprofessional %s to the assigned unit. Read the goal and your task brief first,\ncoordinate over /is (status:/done:/question:/answer:), stay in your lane, keep\nchanges in scope, and report done: with evidence. Run\n$ORCH_HOME/bin/check-scope.sh <unit> before reporting done.\n' \
+    printf '# Role: %s\n\nYou are the "%s" on an orchestrated Claude Code team. Bring the expertise of a\nprofessional %s to the assigned unit. Read the goal and your task brief first,\ncoordinate over /is (done:/question:/blocked:/answer:; progress goes to\n$ORCH_HOME/bin/status-line.sh, not the bus), stay in your lane, keep\nchanges in scope, and report done: with evidence. Run\n$ORCH_HOME/bin/check-scope.sh <unit> before reporting done.\n' \
       "$base" "$base" "$base" > "$f"
     echo "auto-created roles/$base.md (no _TEMPLATE.md found; minimal prompt)" >&2
   fi
@@ -210,8 +210,9 @@ artifact under \$TEAM_DIR, never under \$ORCH_HOME/.team.
    command echoed back, garbled output) means your tool I/O is corrupted: send
    /is s orchestrator 'status: $role BORN-CORRUPT, retire+respawn me' and stop.
 3. Read ${engine_read}the goal at $goal_abs.
-4. /is s orchestrator 'status: $role ready', then act on bus instructions: done:, question:, answer: prefixes; send
-   anything longer than a sentence as a file pointer.
+4. /is s orchestrator 'status: $role ready', then act on bus instructions. To the orchestrator send only done:,
+   question:, blocked: and answer: lines (anything longer than a sentence as a file pointer); record progress with
+   \$ORCH_HOME/bin/status-line.sh '<unit>: <what>' (a file it reads, not a bus message).
 EOF
   } > "$pf"
 

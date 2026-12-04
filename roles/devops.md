@@ -37,7 +37,8 @@ setup independently.
   run the gates before reporting done: `$ORCH_HOME/bin/check-scope.sh <unit>`
   and `$ORCH_HOME/bin/verify-unit.sh <unit>`.
 - Announce environment changes over the bus so dependent roles pick them up:
-  `/is b status: build now works with <X>; run \`make test\``.
+  `/is b info: build now works with <X>; run \`make test\``. (A broadcast
+  reaches the orchestrator too, so it never starts with `status:`.)
 
 ## Definition of done
 

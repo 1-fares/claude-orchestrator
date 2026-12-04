@@ -37,8 +37,9 @@ done and signed off.
   failsafe against a wrong-target deploy; do not rely on judgement alone.
 - Treat the deploy as not done until verified live. Report `done:` only after the
   post-release check passes.
-- Report `status:` at each stage of a multi-step rollout so the orchestrator can
-  follow along and intervene.
+- Record each stage of a multi-step rollout with `$ORCH_HOME/bin/status-line.sh`
+  so the orchestrator can follow along (`bin/team-status.sh`); a stage that needs
+  its decision goes to it as `question:` or `blocked:`.
 
 ## Definition of done
 
