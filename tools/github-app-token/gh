@@ -1,0 +1,40 @@
+#!/bin/bash
+# gh wrapper of github-app-token: runs the real gh with a GitHub App installation token.
+# Installed as /usr/local/libexec/github-app-token/gh by install.sh; `github-app-token cutover`
+# links it as <link-dir>/gh (default /usr/local/bin/gh), ahead of /usr/bin/gh on the team's PATH.
+#
+# When neither GH_TOKEN nor GITHUB_TOKEN is set, it exports GH_TOKEN from <dir>/<owner>.token.
+# <owner> is the first owner listed in <dir>/owners that GH_REPO or an argument names, checked
+# in that order, case-insensitive; otherwise the owner in <dir>/default-owner. A value names an
+# owner when "<owner>/" starts it or follows "/", ":", "=" or a space: owner/repo,
+# repos/owner/repo/..., https://github.com/owner/repo, --repo=owner/repo. A longer name that
+# contains an owner's name (another-owner/repo, owner-extra/repo) does not. A token the caller
+# set is left alone.
+#
+# No token file means minting is not working: exit 4, instead of letting gh fall back to the
+# account stored in ~/.config/gh/hosts.yml, so the team never acts as that account unnoticed.
+# GITHUB_APP_TOKEN_DIR and GITHUB_APP_TOKEN_REAL_GH exist for the tests.
+dir="${GITHUB_APP_TOKEN_DIR:-/run/github-app-token}"
+real="${GITHUB_APP_TOKEN_REAL_GH:-/usr/bin/gh}"
+if [ -z "${GH_TOKEN:-}" ] && [ -z "${GITHUB_TOKEN:-}" ]; then
+  owners=()
+  [ -r "$dir/owners" ] && mapfile -t owners < "$dir/owners"
+  owner=''
+  for a in "${GH_REPO:-}" "$@"; do
+    a="${a,,}"
+    for o in "${owners[@]}"; do
+      # The owner becomes part of a file name: only what the minter writes is used.
+      [[ $o =~ ^[a-z0-9][a-z0-9-]*$ ]] || continue
+      case "$a" in "$o"/*|*/"$o"/*|*:"$o"/*|*="$o"/*|*" $o"/*) owner="$o"; break 2 ;; esac
+    done
+  done
+  [ -n "$owner" ] || IFS= read -r owner 2>/dev/null < "$dir/default-owner"
+  t=''
+  [[ $owner =~ ^[a-z0-9][a-z0-9-]*$ ]] && IFS= read -r t 2>/dev/null < "$dir/$owner.token"
+  if [ -z "$t" ]; then
+    echo "gh (github-app-token): no GitHub App token in $dir/${owner:-<default-owner>}.token; minting is not working (sudo github-app-token status). Not falling back to another account." >&2
+    exit 4
+  fi
+  export GH_TOKEN="$t"
+fi
+exec "$real" "$@"

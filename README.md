@@ -984,7 +984,9 @@ claude-orchestrator/
 ├── tasks/                    # per-unit task briefs (_TEMPLATE.md)
 ├── templates/state.md        # ledger format -> $TEAM_DIR/state.md
 ├── docs/                     # paging policy, standing rules, verification disciplines,
-│                             # authority model, model policy, dreaming, incident notes
+│                             # authority model, model policy, dreaming, incident notes,
+│                             # required review cases, a GitHub App identity for the team
+├── tools/github-app-token/   # optional, run as root: GitHub App tokens for the team user
 ├── bin/
 │   ├── run.sh                # the one-command entry point
 │   ├── team-env.sh           # per-clone bus port + tmux session (sourced)

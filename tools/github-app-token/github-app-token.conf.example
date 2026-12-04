@@ -1,0 +1,77 @@
+# /etc/github-app-token.conf: configuration of /usr/local/sbin/github-app-token.
+# install.sh installs this example there only when no config exists. One "key value" pair per
+# line; a line starting with # is a comment (no comments after a value). A key that is not set
+# takes the default shown in its commented line.
+
+# Required: the Unix user the team's sessions run as. Every command refuses without it.
+#user team
+
+# One line per GitHub App installation:
+#   app <owner> <app id> <installation id> <private key file>
+# <owner> is the account or organisation the App is installed on (letters, digits, hyphens).
+# The first line's owner is the default for a gh call that names no configured owner. The keys
+# are root-only: directory /etc/github-app-token mode 0700, each key file mode 0600.
+#app Example-Org 123456 7654321 /etc/github-app-token/example-org.pem
+#app example-tools 234567 8765432 /etc/github-app-token/example-tools.pem
+
+# Token directory (root:<team user's group>, 0750; tokens 0440) and root-only state.
+#out /run/github-app-token
+#state /var/lib/github-app-token
+#api https://api.github.com
+# Attempts per App per run, and the wait between attempts in seconds.
+#attempts 3
+#retry-wait 20
+
+# Paging. The first page of a failure goes at any hour; reminders every `remind` seconds and
+# only inside page-hours (HHMM-HHMM, in page-tz).
+#page-hours 0700-2200
+#page-tz UTC
+#remind 3600
+#
+# page-cmd: an executable run as the team user, with a clean environment (HOME, USER, LOGNAME,
+# PATH, LANG only), as
+#   <page-cmd> page|resolve <subject> <body>
+# Exit 0 means delivered. To page through this repository's notifier, write a wrapper that
+# names the run to page, for example:
+#   #!/bin/bash
+#   case "$1" in page) class=page ;; *) class=info ;; esac
+#   cd ~/projects/claude-orchestrator && NTFY_URL="$(head -1 ~/.config/ntfy-url)" TEAM_RUN_ID=<run id> NOTIFY_SOURCE=github-app-token exec bin/notify-operator.sh "$2" "$3" "$class"
+#page-cmd /usr/local/libexec/github-app-token-page
+#
+# ntfy-url-file: a direct ntfy push, used when page-cmd is unset or fails. The file's first
+# line, read as the team user, must be an https://host/topic URL; curl runs as the team user.
+# With neither key set, a failure is logged as NOT PAGED in <state>/events.log and shows only
+# in the marker file <out>/mint-failed.
+#ntfy-url-file <file the team user can read>
+
+# Cut-over. The wrapper and helper directory, and where the gh symlink goes: link-dir must come
+# before the real gh on the team's PATH.
+#libexec /usr/local/libexec/github-app-token
+#link-dir /usr/local/bin
+# The PATH of the team's processes; cut-over checks that gh resolves to the wrapper with it.
+# Default: <team home>/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+#team-path <PATH>
+# Cut-over refuses a token file older than this, in seconds.
+#max-age 3300
+# Repositories whose repository-local credential.helper entries cut-over removes (a local
+# helper answers before the global one). One line each. A worktree shares the config of its
+# main repository, so the main repository's line covers its worktrees.
+#local-repo <team home>/projects/app-a
+
+# File attachments. `github-app-token attachment` downloads github.com/user-attachments files,
+# which an installation token cannot read (HTTP 404), with a classic personal access token with
+# repo scope of an account that can read the issues, kept root-only in attachments-token.
+#attachments-token /etc/github-app-token/attachments.token
+# Optional: a copy of that token the team user holds now. install.sh copies it to
+# attachments-token once; cut-over moves it into the cut-over backup (and refuses while
+# attachments-token is missing); rollback puts it back. When unset, cut-over neither requires
+# nor moves an attachments token.
+#attachments-source <file>
+# Downloads go only below attach-root (default: the team user's home), never into a git work tree.
+#attach-root <team home>
+#attach-max-bytes 104857600
+#attach-timeout 300
+#log /var/log/github-app-token.log
+
+# For tests only: `home <dir>` replaces the team user's home and lets cutover and rollback run
+# without root; `attach-fetch-cmd <executable>` replaces curl in `attachment`.

@@ -235,6 +235,10 @@ Detail for each entry: the README section named, a doc, or the script header.
   suite, headless browser or image build in a team-wide slot once memory, load
   and the host bands allow; `bin/hooks/gate-heavy-run.sh` refuses heavy commands
   started otherwise; bounds and the heavy list in `config/heavy-runs.conf`.
+- `docs/github-identity.md`: the team on GitHub as an App without admin rights:
+  its logins from one file, approval by instruction, branch protection that lets
+  the App merge only through pull requests; the optional root-run token tool is
+  `tools/github-app-token/`.
 - `bin/gates/required-cases.sh --pr <owner/repo> <n>`: checks the PR body's
   `## Required cases` block (one line per class of
   `docs/required-review-cases.md`) before review is requested
