@@ -177,7 +177,10 @@ file is the portable version of the same discipline.
 
 Detail for each entry: the README section named, a doc, or the script header.
 
-- `roles/<role>.md`: per-role prompt; reused across all goals.
+- `roles/<role>.md`: per-role prompt; reused across all goals. Launched as the role's
+  `--append-system-prompt`, so it survives `/clear` and compaction; per-role `.env`, `.args`
+  and MCP server files in `config/` or the deployment directory (`bin/lib/role-launch.sh`,
+  README "Role launch").
 - `goals/<name>.md`: per-feature brief; the only thing that changes between runs.
 - `tasks/<unit>.md`: per-unit structured handoff (from `tasks/_TEMPLATE.md`).
 - `templates/state.md`: canonical format for the run ledger `$TEAM_DIR/state.md`.

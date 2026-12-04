@@ -22,6 +22,12 @@ if ! declare -F role_is_live >/dev/null 2>&1; then
   # shellcheck source=bin/lib/roster.sh
   . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/roster.sh"
 fi
+# role-launch.sh: TEAM_ROLE, the per-role .env and .args files, the role core in the system prompt and the per-role
+# MCP set. Function definitions only.
+if ! declare -F role_launch_prepare >/dev/null 2>&1; then
+  # shellcheck source=bin/lib/role-launch.sh
+  . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/role-launch.sh"
+fi
 
 # Resolve a goal argument to an absolute path the spawned session can read: try
 # it as given (cwd-relative or absolute), then under $repo. Echoes the abs path,
@@ -183,39 +189,31 @@ start_one() {
   model_flag="--model $model"
   record_role_model "$role" "$model"
 
-  # Write the initial prompt to a file; keeps shell quoting simple and the
-  # prompt thin (the substance lives in CLAUDE.md, the role file, and the goal).
+  # The role core (the role file) goes into the system prompt (bin/lib/role-launch.sh), where it stays in force after
+  # /clear and compaction, so the start prompt only joins the bus, checks tool I/O and names what to read. A role whose
+  # working tree is this clone has CLAUDE.md loaded by Claude Code itself; any other reads it once here.
+  role_launch_prepare "$role" "$rolefile_abs" "$workdir_abs"
+  local engine_read=""
+  [ "$workdir_abs" != "$repo" ] && engine_read="$repo/CLAUDE.md (the team rules), then "
+  # Write the initial prompt to a file; keeps shell quoting simple and the prompt thin.
   pf="$TEAM_DIR/$role.prompt"
-  cat >"$pf" <<EOF
-You are "$role" on an orchestrated Claude Code dev team.
-Your working tree (the code you operate on) is: $workdir_abs
-The team's scripts and templates live at \$ORCH_HOME ($repo), exported in your
-env; run gates as \$ORCH_HOME/bin/... . This run's shared state dir is \$TEAM_DIR
-($TEAM_DIR), also exported: write ALL team artifacts (specs, evidence, logs, the
-ledger) under \$TEAM_DIR, never under \$ORCH_HOME/.team directly, so parallel runs
-in this clone do not collide. Your own code changes go in the working tree above.
-Do these in order:
-1. Join the bus (bus-inbox, never a Monitor on client.py, never /is c). Bash:
-      python3 \$ORCH_HOME/bin/bus-inbox.py start $role
-   then arm the reader with Bash run_in_background:
-      python3 \$ORCH_HOME/bin/bus-inbox.py wait $role 7200
-   Each time it completes, in ONE response: Read its output AND run that wait
-   again (CLAUDE.md "Join the bus first" has the rest). Send with /is s as below.
-2. Tool-IO self-check (born-corrupt guard). Run this one Bash command:
-      echo ${role}_TOOLIO_$$
-   The stdout MUST be exactly that token. If instead you get a Read-style "File
-   does not exist" error, the raw command text echoed back, or any garbled or
-   contradictory output, your tool I/O is corrupted (a known rare failure in a
-   freshly spawned session under load). Do NOT try to work. Signal it over the
-   bus, which stays reliable even when the Bash/Read tools are corrupted:
-      /is s orchestrator 'status: $role BORN-CORRUPT, retire+respawn me'
-   then stop and wait. Only continue past this step if the echo was clean.
-3. Read these files: \$ORCH_HOME/CLAUDE.md, $rolefile_abs, and the goal at $goal_abs
-4. Report ready:   /is s orchestrator 'status: $role ready'
-5. Then act on instructions that arrive over the bus. Report progress and
-   completion with /is, using status:/done:/question:/answer: prefixes. Stay
-   within your role. Send anything longer than a sentence as a file pointer.
+  {
+    printf 'You are "%s" on an orchestrated Claude Code team. ' "$role"
+    role_launch_prompt_note "$rolefile_abs"
+    cat <<EOF
+Working tree: $workdir_abs. Team scripts: \$ORCH_HOME ($repo). Run state: \$TEAM_DIR ($TEAM_DIR); write every team
+artifact under \$TEAM_DIR, never under \$ORCH_HOME/.team.
+1. Bus (bus-inbox, never a Monitor on client.py, never /is c): python3 \$ORCH_HOME/bin/bus-inbox.py start $role, then
+   arm the reader with Bash run_in_background: python3 \$ORCH_HOME/bin/bus-inbox.py wait $role 7200. Each time it
+   completes, in ONE response: Read its output AND run that wait again.
+2. Run: echo ${role}_TOOLIO_$$ . It must print exactly that token. Anything else (a "File does not exist" error, the
+   command echoed back, garbled output) means your tool I/O is corrupted: send
+   /is s orchestrator 'status: $role BORN-CORRUPT, retire+respawn me' and stop.
+3. Read ${engine_read}the goal at $goal_abs.
+4. /is s orchestrator 'status: $role ready', then act on bus instructions: done:, question:, answer: prefixes; send
+   anything longer than a sentence as a file pointer.
 EOF
+  } > "$pf"
 
   launch="cd $(printf %q "$workdir_abs")"
   launch="$launch && export ORCH_HOME=$(printf %q "$repo")"
@@ -228,6 +226,10 @@ EOF
     launch="$launch && export INTER_SESSION_IDLE_MINUTES=$(printf %q "$INTER_SESSION_IDLE_MINUTES")"
   [ -n "${TEAM_RUN_ID:-}" ] && \
     launch="$launch && export TEAM_RUN_ID=$(printf %q "$TEAM_RUN_ID")"
+  # TEAM_ROLE and role-launch/<role>.env for this role only; then the .args lines, the MCP set and the role core, as
+  # shell text the pane's bash expands.
+  launch="$launch$(role_launch_exports "$role")"
+  local flags="${flags:-}$(role_launch_flags "$role")"   # shadows the caller's flags for this role only
   launch="$launch && exec ${TEAM_ROLE_CMD:-claude} $flags $model_flag \"\$(cat $(printf %q "$pf"))\""
 
   # Record pane_pid + window id so teardown can kill exactly what we spawned.
@@ -251,6 +253,7 @@ EOF
   pid="${info%% *}"; wid="${info##* }"
   printf '%s\t%s\t%s\n' "$pid" "$wid" "$role" >> "$TEAM_DIR/active"
   echo "launched $role (pid $pid, role: $rolefile, model: $model, workdir: $workdir_abs)"
+  echo "  $role: role core ${RL_CORE_STATE:-none}, MCP ${RL_MCP:-default set}"
 }
 
 # Start the API watchdog for this team, once. Idempotent: if the recorded pid is

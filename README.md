@@ -220,6 +220,35 @@ records. Rationale, cost model, and the token-economy disciplines (sub-agent
 bulk reads, file pointers, early compaction) that keep the top tier affordable:
 [`docs/model-policy.md`](./docs/model-policy.md).
 
+### Role launch: the role file in the system prompt, per-role files
+
+Every role (the orchestrator, the communicator and each worker) is started with its role
+file as `--append-system-prompt` ([`bin/lib/role-launch.sh`](./bin/lib/role-launch.sh)).
+Text given that way stays in force after `/clear` and after compaction (measured on Claude
+Code 2.1.336), so a cleared or compacted role keeps its rules without re-reading a file, and
+the start prompt is short: join the bus, check tool I/O, read the goal (plus the engine
+`CLAUDE.md` for a role whose working tree is not this clone). The core is written to
+`$TEAM_DIR/role-core/<role>.md` and passed as `"$(cat <file>)"`, because tmux limits a
+command to about 16 KB; a core over 126,000 bytes (one argument holds at most 131,072) is not
+passed and the start prompt names the file instead. A running role sees an edit to its role
+file only after a relaunch. `ROLE_LAUNCH=off` in the launcher's environment drops the core
+and the MCP flags.
+
+Each launch also exports `TEAM_ROLE=<role>` (hooks and helpers name the role from it), and
+reads optional per-role files, looked up in the deployment's directory
+(`$DEPLOY_DIR`, default `local/`, inside the clone) and then in `config/`:
+
+- `role-launch/<role>.env`: `KEY=VALUE` lines exported for that role only (the launcher's
+  own variables, `TEAM_ROLE`, `ORCH_HOME`, `TEAM_DIR`, `PATH` and so on, are refused);
+- `role-launch/<role>.args`: extra `claude` arguments, one per line, `$ORCH_HOME` expanded;
+- `mcp-roles.conf`: `<role> [<server> ...]`. A listed role starts with
+  `--strict-mcp-config` and an MCP config holding only those servers, copied from
+  `~/.claude.json` at launch into `$TEAM_DIR/mcp/<role>.json` (mode 0600; definitions can
+  hold credentials and are never committed). Strict mode also drops the claude.ai account
+  connectors and keeps the MCP servers of plugins (measured on 2.1.336). If the file cannot
+  be written the role starts with no server, never with the full set. The shipped
+  `config/mcp-roles.conf` lists no role, so every role keeps the default set.
+
 ## How it works
 
 ### The message bus (`/is`)
@@ -921,6 +950,7 @@ claude-orchestrator/
 ├── README.md  CLAUDE.md  STATUS.md  BACKLOG.md  LICENSE
 ├── RULES-IN-FORCE.example.md # template for the standing-rules card
 ├── .claude/settings.json     # deny-list (hook wiring example: docs/STANDING-RULES.md)
+├── config/                   # shipped defaults: mcp-roles.conf, outbound gate lists, privacy lists
 ├── roles/                    # one prompt per role (incl. integrator, communicator)
 │   └── _TEMPLATE.md          # for orchestrator-authored ad-hoc roles
 ├── goals/                    # per-feature briefs (_TEMPLATE.md + curated demos)
@@ -931,8 +961,8 @@ claude-orchestrator/
 ├── bin/
 │   ├── run.sh                # the one-command entry point
 │   ├── team-env.sh           # per-clone bus port + tmux session (sourced)
-│   ├── lib/                  # sourced helpers: team-spawn.sh, roster.sh, notify.sh,
-│   │                         # self-reload.sh, compaction-detect.sh, status-hook.sh
+│   ├── lib/                  # sourced helpers: team-spawn.sh, role-launch.sh, roster.sh,
+│   │                         # notify.sh, self-reload.sh, compaction-detect.sh, status-hook.sh
 │   ├── gates/                # non-code gate library
 │   ├── hooks/                # standing-rules hook and the refusing tool gates
 │   ├── tests/                # pure shell tests, one per mechanism; run-all.sh runs them

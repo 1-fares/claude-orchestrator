@@ -57,7 +57,7 @@ if command -v tmux >/dev/null && tmux has-session -t "$TEAM_SESSION" 2>/dev/null
   exit 1
 fi
 
-goal_line="No goal file was given. Elicit the goal from me IN THIS SESSION as described in roles/orchestrator.md (\"get the goal in-session\"): ask for the working tree, what to build or change, constraints, mode, and team hint (use the user-questions flow plus a free-text goal), echo it back so I can confirm, then create the target if new (bin/new-project.sh) and write the brief (bin/new-goal.sh)."
+goal_line="No goal file was given. Elicit the goal from me IN THIS SESSION as described in your role rules (roles/orchestrator.md, \"get the goal in-session\"): ask for the working tree, what to build or change, constraints, mode, and team hint (use the user-questions flow plus a free-text goal), echo it back so I can confirm, then create the target if new (bin/new-project.sh) and write the brief (bin/new-goal.sh)."
 if [ -n "$goal" ]; then
   if [ -f "$goal" ]; then goal_abs="$(readlink -f "$goal")"
   elif [ -f "$repo/$goal" ]; then goal_abs="$(readlink -f "$repo/$goal")"
@@ -101,6 +101,10 @@ record_role_model orchestrator "$orch_model"
 "$repo/bin/trust-workdir.sh" "$repo" >/dev/null 2>&1 || true
 
 pf="$TEAM_DIR/orchestrator.prompt"
+# roles/orchestrator.md goes into the system prompt (bin/lib/role-launch.sh), where it stays in force after /clear and
+# compaction, and ./CLAUDE.md is loaded by Claude Code itself in this tree: the start prompt reads neither.
+role_launch_prepare orchestrator "$repo/roles/orchestrator.md" "$repo"
+core_note="$(role_launch_prompt_note "$repo/roles/orchestrator.md")"
 # When resuming a live ledger, skip the READY/go handshake and proceed directly
 # to reconcile and dispatch. Without this split, a restart against a running team
 # parks the orchestrator on the READY handshake while workers are already active,
@@ -108,16 +112,16 @@ pf="$TEAM_DIR/orchestrator.prompt"
 if [ -n "$resume_block" ]; then
   # RESUME path: live ledger exists, workers may already be running.
   cat >"$pf" <<EOF
-${resume_block}You are the orchestrator of a Claude Code dev team RESUMING a live run. Do these in order:
+${resume_block}You are the orchestrator of a Claude Code dev team RESUMING a live run. $core_note
+./CLAUDE.md is loaded already. Do these in order:
 1. Join the team bus with bus-inbox (never /is c, never a Monitor on client.py).
    Bash: python3 $repo/bin/bus-inbox.py start orchestrator
    then arm the reader with Bash run_in_background:
    python3 $repo/bin/bus-inbox.py wait orchestrator 7200
    Each time it completes, in ONE response: Read its output AND run that wait
    again (CLAUDE.md "Join the bus first"). Send with the /is skill: /is s <name> '...'
-2. Read ./CLAUDE.md and ./roles/orchestrator.md
-3. $goal_line
-4. This is a RESUME, not a cold start. The ledger at $TEAM_DIR/state.md is
+2. $goal_line
+3. This is a RESUME, not a cold start. The ledger at $TEAM_DIR/state.md is
    live — reconcile it against the goal, check which roles are on the bus
    (/is list), and pick up where the prior session left off. Do NOT present
    a READY summary and do NOT wait for "go". Proceed directly to dispatch
@@ -125,29 +129,29 @@ ${resume_block}You are the orchestrator of a Claude Code dev team RESUMING a liv
    ran in a prior session), do NOT re-run it; reconcile and dispatch work
    to the roles that are already connected. If no roles are on the bus,
    launch them with bin/launch-team.sh.
-5. Keep your context for orchestration: delegate code, review, and merging
+4. Keep your context for orchestration: delegate code, review, and merging
    to the roles.
 EOF
 else
   # COLD START path: fresh run, present READY and wait for "go".
   cat >"$pf" <<EOF
-You are the orchestrator of a Claude Code dev team. Do these in order:
+You are the orchestrator of a Claude Code dev team. $core_note
+./CLAUDE.md is loaded already. Do these in order:
 1. Join the team bus with bus-inbox (never /is c, never a Monitor on client.py).
    Bash: python3 $repo/bin/bus-inbox.py start orchestrator
    then arm the reader with Bash run_in_background:
    python3 $repo/bin/bus-inbox.py wait orchestrator 7200
    Each time it completes, in ONE response: Read its output AND run that wait
    again (CLAUDE.md "Join the bus first"). Send with the /is skill: /is s <name> '...'
-2. Read ./CLAUDE.md and ./roles/orchestrator.md
-3. $goal_line
-4. Definition of ready: do your setup first (read the goal; the ledger at
+2. $goal_line
+3. Definition of ready: do your setup first (read the goal; the ledger at
    $TEAM_DIR/state.md is already seeded from the template for you — FILL it in,
    never copy or overwrite it. Break the work into units), THEN present a
-   single clean READY summary block exactly as specified in
-   roles/orchestrator.md (goal, working tree, mode, acceptance, team, approach,
+   single clean READY summary block exactly as specified in your role
+   rules (goal, working tree, mode, acceptance, team, approach,
    verify) as your final message and nothing after it. Keep it short and
    scannable so I can say "go" or adjust at a glance. Then wait.
-5. On "go", launch the team with bin/launch-team.sh (pass --workdir if the goal's
+4. On "go", launch the team with bin/launch-team.sh (pass --workdir if the goal's
    working tree is outside this clone) and coordinate. Keep your context for
    orchestration: delegate code, review, and merging to the roles.
 EOF
@@ -170,7 +174,11 @@ if [ "$mode" = foreground ]; then
   ( if command -v flock >/dev/null 2>&1; then flock -w 30 9 || true; fi; printf '%s\t%s\torchestrator\n' "$$" "-" >> "$TEAM_DIR/active" ) 9>"$TEAM_DIR/.roster.lock"
   # exec replaces this shell; the nohup'd daemons survive it. Start them first.
   ensure_team_daemons
-  exec ${CLAUDE_BIN:-claude} $flags $orch_model_flag "$(cat "$pf")"
+  # TEAM_ROLE and role-launch/orchestrator.env here; the .args, MCP and core arguments as an array, since this exec
+  # word-splits $flags and no shell parses the line again.
+  role_launch_export_here orchestrator
+  role_launch_argv orchestrator
+  exec ${CLAUDE_BIN:-claude} $flags ${RL_ARGV[@]+"${RL_ARGV[@]}"} $orch_model_flag "$(cat "$pf")"
 fi
 
 # Default (tmux) mode: orchestrator as window 0 of the team session; roles join
@@ -181,6 +189,9 @@ command -v tmux >/dev/null || { echo "tmux not installed (use --foreground)" >&2
 # (TEAM_DIR included), and team-env.sh then refuses the mismatch on every call.
 launch="cd $(printf %q "$repo") && export ORCH_HOME=$(printf %q "$repo") INTER_SESSION_PORT=$(printf %q "$TEAM_PORT") TEAM_DIR=$(printf %q "$TEAM_DIR")"
 [ -n "${TEAM_RUN_ID:-}" ] && launch="$launch TEAM_RUN_ID=$(printf %q "$TEAM_RUN_ID")"
+# TEAM_ROLE, role-launch/orchestrator.env, and the .args, MCP and core arguments (bin/lib/role-launch.sh).
+launch="$launch$(role_launch_exports orchestrator)"
+flags="$flags$(role_launch_flags orchestrator)"
 launch="$launch && exec $(printf %q "${CLAUDE_BIN:-claude}") $flags $orch_model_flag \"\$(cat $(printf %q "$pf"))\""
 # Detach the tmux server from this shell's systemd user-session scope. May 2026
 # incident: every transient `tmux-spawn-*.scope` got cleaned up simultaneously

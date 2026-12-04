@@ -92,9 +92,13 @@ command -v "$claude_bin" >/dev/null \
 
 # Write the launch prompt to a file; the substance lives in CLAUDE.md and the
 # role file, so this prompt only needs to bootstrap (join, read, greet).
+# The role file goes into the system prompt (bin/lib/role-launch.sh), where it stays in force after /clear and
+# compaction; the prompt names it only when it could not be passed there.
+role_launch_prepare communicator "$role_file" "$repo"
+core_note="$(role_launch_prompt_note "$role_file")"
 pf="$TEAM_DIR/communicator.prompt"
 cat >"$pf" <<EOF
-You are the user-communicator on an orchestrated Claude Code dev team.
+You are the user-communicator on an orchestrated Claude Code dev team. $core_note
 Your bus identity is 'communicator'. The team's scripts live at \$ORCH_HOME
 ($repo), exported in your env. This run's shared state dir is \$TEAM_DIR
 ($TEAM_DIR), also exported; your conversation state lives under
@@ -108,19 +112,18 @@ Do these in order:
    Each time it completes, in ONE response: Read its output AND run that wait
    again (CLAUDE.md "Join the bus first" has the rest). Send with /is s as below.
    The role file below still says /is c; do this step instead.
-2. Read these files: \$ORCH_HOME/CLAUDE.md, $role_file
-3. Read the five state files listed in the role file under "Conversation
+2. Read the five state files listed in your role rules under "Conversation
    persistence across TUI sessions" BEFORE greeting the operator:
      - \$TEAM_DIR/comm/conversation.jsonl
      - \$TEAM_DIR/comm/decisions.md
      - \$TEAM_DIR/comm/open-question.json
      - \$TEAM_DIR/comm/question-queue.jsonl
      - \$TEAM_DIR/QUESTIONS-FOR-OPERATOR.md
-4. Post the launch greeting as specified in the role spec
+3. Post the launch greeting as specified in the role spec
    ("communicator attached, conversation has <N> turns, <M> open questions")
    to the operator surface, and report to the orchestrator:
      /is s orchestrator 'status: communicator ready'
-5. Then act on incoming bus traffic per the role spec.
+4. Then act on incoming bus traffic per the role spec.
    Stay in the role. Send anything longer than a sentence as a file pointer.
 EOF
 
@@ -138,9 +141,12 @@ if [ "$mode" = foreground ]; then
   [ -n "${TEAM_RUN_ID:-}" ] && export TEAM_RUN_ID
   cd "$repo"
   echo "communicator: starting in foreground (Ctrl-C to end)."
+  # TEAM_ROLE and role-launch/communicator.env here; the .args, MCP and core arguments as an array.
+  role_launch_export_here communicator
+  role_launch_argv communicator
   # exec rather than fork so the operator's shell hosts the session directly.
   # shellcheck disable=SC2086
-  exec "$claude_bin" $flags $model_flag "$(cat "$pf")"
+  exec "$claude_bin" $flags ${RL_ARGV[@]+"${RL_ARGV[@]}"} $model_flag "$(cat "$pf")"
 fi
 
 # Default: tmux. Add a 'communicator' window to the team session.
@@ -167,6 +173,9 @@ launch="$launch && export ORCH_HOME=$(printf %q "$repo") TEAM_DIR=$(printf %q "$
   launch="$launch && export INTER_SESSION_IDLE_MINUTES=$(printf %q "$INTER_SESSION_IDLE_MINUTES")"
 [ -n "${TEAM_RUN_ID:-}" ] && \
   launch="$launch && export TEAM_RUN_ID=$(printf %q "$TEAM_RUN_ID")"
+# TEAM_ROLE, role-launch/communicator.env, and the .args, MCP and core arguments (bin/lib/role-launch.sh).
+launch="$launch$(role_launch_exports communicator)"
+flags="$flags$(role_launch_flags communicator)"
 # shellcheck disable=SC2089
 launch="$launch && exec $claude_bin $flags $model_flag \"\$(cat $(printf %q "$pf"))\""
 
