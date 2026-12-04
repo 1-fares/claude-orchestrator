@@ -120,6 +120,9 @@ mkdir -p "$S/eng/roles" "$S/eng/config/role-launch" "$S/eng/bin/lib"
 printf '# Role: implementer\nrule ${HOME} $$\n' > "$S/eng/roles/implementer.md"
 printf 'FOO=from-env-file\n' > "$S/eng/config/role-launch/implementer1.env"
 printf '' > "$S/eng/config/mcp-roles.conf"
+# The launch goes through bin/role-cap-exec.sh (memory cap); off here, so it execs the stub directly.
+mkdir -p "$S/eng/bin"; cp "$repo/bin/role-cap-exec.sh" "$S/eng/bin/"
+printf 'ROLE_TOOL_MEMORY_LIMIT=off\n' > "$S/eng/config/memory-cap.conf"
 (
   unset RL_LAUNCH_DIR RL_MCP_CONF RL_CLAUDE_JSON RL_REPO
   export TEAM_DIR="$S/team5"; mkdir -p "$TEAM_DIR"
@@ -146,6 +149,8 @@ last="${sa[$((${#sa[@]}-1))]:-}"
 case "$last" in 'You are "implementer1" on an orchestrated Claude Code team. Your role rules are in your system prompt.'*) ok "the start prompt is last and says where the rules are" ;; *) bad "start prompt" "${last:0:200}" ;; esac
 [ "${#last}" -lt 1500 ] && ok "the start prompt is short (${#last} bytes)" || bad "start prompt size ${#last}"
 grep -q 'implementer1: role core ok, MCP default set' "$S/start.out" && ok "start_one reports the core and MCP state" || bad "start_one output" "$(cat "$S/start.out")"
+grep -q "UNCAPPED: limit 'off'" "$S/team5/health/memory-cap/implementer1.status" 2>/dev/null &&
+  ok "the launch went through bin/role-cap-exec.sh (its record is there)" || bad "role-cap-exec record missing"
 
 echo "role-launch.test: $n checks, $([ "$fail" = 0 ] && echo all passed || echo FAILURES)"
 exit "$fail"

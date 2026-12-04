@@ -230,7 +230,9 @@ EOF
   # shell text the pane's bash expands.
   launch="$launch$(role_launch_exports "$role")"
   local flags="${flags:-}$(role_launch_flags "$role")"   # shadows the caller's flags for this role only
-  launch="$launch && exec ${TEAM_ROLE_CMD:-claude} $flags $model_flag \"\$(cat $(printf %q "$pf"))\""
+  # bin/role-cap-exec.sh puts the role's commands under their own memory cap (config/memory-cap.conf) and execs, so
+  # the pane pid stays the claude pid.
+  launch="$launch && exec $(printf %q "$repo/bin/role-cap-exec.sh") $(printf %q "$role") ${TEAM_ROLE_CMD:-claude} $flags $model_flag \"\$(cat $(printf %q "$pf"))\""
 
   # Record pane_pid + window id so teardown can kill exactly what we spawned.
   # claude ignores SIGHUP and survives pty teardown, so killing the tmux window

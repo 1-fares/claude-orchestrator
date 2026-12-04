@@ -146,7 +146,8 @@ if [ "$mode" = foreground ]; then
   role_launch_argv communicator
   # exec rather than fork so the operator's shell hosts the session directly.
   # shellcheck disable=SC2086
-  exec "$claude_bin" $flags ${RL_ARGV[@]+"${RL_ARGV[@]}"} $model_flag "$(cat "$pf")"
+  # bin/role-cap-exec.sh puts the communicator's commands under their own memory cap and execs claude (same pid).
+  exec "$repo/bin/role-cap-exec.sh" communicator "$claude_bin" $flags ${RL_ARGV[@]+"${RL_ARGV[@]}"} $model_flag "$(cat "$pf")"
 fi
 
 # Default: tmux. Add a 'communicator' window to the team session.
@@ -177,7 +178,7 @@ launch="$launch && export ORCH_HOME=$(printf %q "$repo") TEAM_DIR=$(printf %q "$
 launch="$launch$(role_launch_exports communicator)"
 flags="$flags$(role_launch_flags communicator)"
 # shellcheck disable=SC2089
-launch="$launch && exec $claude_bin $flags $model_flag \"\$(cat $(printf %q "$pf"))\""
+launch="$launch && exec $(printf %q "$repo/bin/role-cap-exec.sh") communicator $claude_bin $flags $model_flag \"\$(cat $(printf %q "$pf"))\""
 
 if tmux has-session -t "$TEAM_SESSION" 2>/dev/null; then
   info="$(tmux new-window -d -t "$TEAM_SESSION" -P -F '#{pane_pid} #{window_id}' \

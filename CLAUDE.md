@@ -208,6 +208,9 @@ Detail for each entry: the README section named, a doc, or the script header.
   a `verify:` line), `impact-scan.sh` (reverse dependencies of a file),
   `red-green.sh` (the tester's fail-then-pass evidence pair), `diff-summary.sh`
   (compact change summary). See `bin/tools/README.md`.
+- `bin/role-cap-exec.sh`: every role starts through it, in its own systemd user scope with
+  Claude Code's command memory cap (`config/memory-cap.conf`; README "Safety and unattended
+  running").
 - `bin/preflight-deploy.sh`, `bin/watchdog.sh`, `bin/worktree.sh` (`remove`
   refuses a worktree with uncommitted changes unless `--force`),
   `bin/trust-workdir.sh` (pre-accept the workspace-trust prompt for a dir).

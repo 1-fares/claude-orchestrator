@@ -178,7 +178,8 @@ if [ "$mode" = foreground ]; then
   # word-splits $flags and no shell parses the line again.
   role_launch_export_here orchestrator
   role_launch_argv orchestrator
-  exec ${CLAUDE_BIN:-claude} $flags ${RL_ARGV[@]+"${RL_ARGV[@]}"} $orch_model_flag "$(cat "$pf")"
+  # bin/role-cap-exec.sh puts the orchestrator's commands under their own memory cap and execs claude (same pid).
+  exec "$repo/bin/role-cap-exec.sh" orchestrator ${CLAUDE_BIN:-claude} $flags ${RL_ARGV[@]+"${RL_ARGV[@]}"} $orch_model_flag "$(cat "$pf")"
 fi
 
 # Default (tmux) mode: orchestrator as window 0 of the team session; roles join
@@ -192,7 +193,8 @@ launch="cd $(printf %q "$repo") && export ORCH_HOME=$(printf %q "$repo") INTER_S
 # TEAM_ROLE, role-launch/orchestrator.env, and the .args, MCP and core arguments (bin/lib/role-launch.sh).
 launch="$launch$(role_launch_exports orchestrator)"
 flags="$flags$(role_launch_flags orchestrator)"
-launch="$launch && exec $(printf %q "${CLAUDE_BIN:-claude}") $flags $orch_model_flag \"\$(cat $(printf %q "$pf"))\""
+# bin/role-cap-exec.sh: the orchestrator's commands get their own memory cap too (it execs; the pane pid stays claude's).
+launch="$launch && exec $(printf %q "$repo/bin/role-cap-exec.sh") orchestrator $(printf %q "${CLAUDE_BIN:-claude}") $flags $orch_model_flag \"\$(cat $(printf %q "$pf"))\""
 # Detach the tmux server from this shell's systemd user-session scope. May 2026
 # incident: every transient `tmux-spawn-*.scope` got cleaned up simultaneously
 # by the user manager, taking the whole team down. setsid puts the new tmux

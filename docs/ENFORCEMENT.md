@@ -35,6 +35,7 @@ names, in the same change. A check left measuring the old rule reports breaches 
 | Whole-file reads over 200 lines in the engine tree | Gate | `bin/hooks/gate-read-size.sh` | `bin/tests/gate-read-size-binary.test.sh` | read refused |
 | No `rm`, `unlink`, `xargs rm` or `find -delete` with a wildcard or a variable in the path | Gate | `bin/hooks/gate-rm-glob-var.sh` (PreToolUse Bash), rule in `bin/lib/gate_rm_glob_var.py`: the path must be literal, through wrappers (with their options and values: `sudo -u x`, `timeout -s KILL 5`, `flock <file>`, `env -u X`, `env -S`, `flock -c`), `bash -c`, `eval`, `$(...)`, a command continued over lines with a backslash, a heredoc a shell reads, and inline interpreter code. Known gaps, all requiring the command to be written to evade rather than carelessly: a script written then run, a command name the guard cannot resolve (`$R -f /tmp/*`, `$(which rm)`), substitutions nested more than four deep, code read from a file | `bin/tests/gate-rm-glob-var.test.sh` (91 rows: 65 must be refused, 26 must pass) | command refused, the message names the move-aside alternative |
 | A team role does not end its turn with its bus reader unarmed or its listener dead | Gate | Stop hook `bin/hooks/stop-bus-reader.sh`; a deliberate disconnect is marked with `<name>.disconnected` in the bus-inbox directory (hook header) | `bin/tests/stop-bus-reader.test.sh` | turn end blocked once, the command to run named |
+| One role's runaway command cannot take the host's memory or swap | Gate | `bin/role-cap-exec.sh` starts every role in its own delegated systemd user scope with Claude Code's `CLAUDE_CODE_TOOL_MEMORY_LIMIT` and a swap bound (`config/memory-cap.conf`); the kernel kills a command over the limit inside the role's command cgroup; `bin/hooks/tool-cap-swap.sh` (PreToolUse Bash) restores the swap bound; the bus listener and reader leave the cap (`bin/bus-inbox.py`). Fail-open: a host or user manager that cannot do it starts the role uncapped, recorded in `health/memory-cap/<role>.status` and reported to the orchestrator | `bin/tests/role-cap-exec.test.sh`, `bin/tests/bus-inbox-tool-cap.test.sh` | the command is killed, the role keeps running |
 | Rules with only a reminder (routing to the stronger model, observer cadence, overdue units) | Rule + Check | `bin/hooks/standing-rules.sh` deviations (`bin/hooks/hooks-common.sh`); observer audits | `bin/tests/standing-rules-hooks.test.sh` | **UNENFORCED**; owner: orchestrator |
 
 ## A check reads a machine-written field, never model prose
@@ -84,6 +85,7 @@ missing field, not a parsing problem. Add the field.
 - PostToolUse on the Teams send tools: `record-outbound-send.sh`.
 - PreToolUse `Read`: `gate-read-size.sh`. PreToolUse/PostToolUse `Agent`: `fable-call-log.sh`.
 - PreToolUse `Bash`: `gate-rm-glob-var.sh`. Wire it at user level too, or a sub-agent's shell is ungated.
+  `tool-cap-swap.sh` on the same matcher, at user level (it never blocks).
 - SessionStart, UserPromptSubmit: `standing-rules.sh`.
 - Stop: `stop-bus-reader.sh` (`docs/BUS-INBOX.md`).
 - `hooks-common.sh` is not a hook: the hooks above source it.

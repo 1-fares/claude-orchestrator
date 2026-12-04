@@ -513,6 +513,25 @@ prompt. That is safe only in a trusted local environment.
   never cycles a mode it cannot read; a pane whose mode stays unreadable for
   `PMW_UNREADABLE_ALARM` sweeps (default 10) gets a marker and an operator
   notice of class `action`. Disable with `PERMISSION_MODE_WATCHDOG_DISABLED=1`.
+- **Memory cap per role.** One runaway command (a test that forks without
+  bound, a build that takes every gigabyte) can take the host and every other
+  role with it. Every role starts through
+  [`bin/role-cap-exec.sh`](./bin/role-cap-exec.sh), which puts it in a delegated
+  systemd user scope of its own (`team-roles.slice`) and sets Claude Code's
+  `CLAUDE_CODE_TOOL_MEMORY_LIMIT`: every Bash command of the role and its
+  subagents then runs in a cgroup with that `memory.max` and a swap bound, while
+  claude, its hooks and MCP servers, the bus listener and tmux stay outside. A
+  command over the limit is killed by the kernel; the role keeps running. Limits
+  (default 4G with 512M swap, per role `ROLE_CAP_<ROLE>`) are in
+  [`config/memory-cap.conf`](./config/memory-cap.conf), or the deployment's copy.
+  The pid does not change, so teardown still signals the pane pid. Without a
+  reachable user manager the role starts uncapped and
+  `$TEAM_DIR/health/memory-cap/<role>.status` says why. systemd-run rewrites
+  `$$` and `${NAME}` in the command it runs (measured on systemd 259), and that
+  command carries the start prompt and the role file, so the launcher passes
+  `--expand-environment=no`. Claude Code sets `memory.max` only; the PreToolUse
+  hook `bin/hooks/tool-cap-swap.sh` restores the swap bound if the cgroup is made
+  anew (wire it at user level, matcher `Bash`).
 - **Privacy scan.** This repository is public: `git diff --cached | bash
   bin/privacy-scan.sh` before a commit, and the `bin/hooks/pre-push` hook scans
   the content and the author and committer identity of every outgoing commit,

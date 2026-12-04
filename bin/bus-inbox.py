@@ -72,34 +72,49 @@ class Locked:
         os.close(self.fd)
 
 
-def _cc_pid() -> int:
-    """shared.find_cc_ancestor_pid's rule, read from /proc: that one needs psutil, which only the skill
-    venv has, and returns -1 SILENTLY under the system python."""
+def _is_cc(pid: int) -> bool:
+    """pid is a Claude Code process: argv[0] named claude, the native build (its process name, or an executable under
+    .../claude/versions/), or node/bun running Claude Code."""
+    try:
+        argv = Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")
+        stat = Path(f"/proc/{pid}/stat").read_text()
+    except OSError:
+        return False
+    exe = os.path.basename(argv[0].decode(errors="replace")).lower() if argv and argv[0] else ""
+    rest = b" ".join(argv[1:]).decode(errors="replace").lower()
+    if exe == "claude" or exe.startswith("claude-"):
+        return True
+    # The native build runs as <dir>/claude/versions/<version>: argv[0] can be the version
+    # number, so the process name and the executable path are checked as well.
+    comm = stat[stat.find("(") + 1:stat.rfind(")")].lower()
+    try:
+        target = os.readlink(f"/proc/{pid}/exe")
+    except OSError:
+        target = ""
+    if comm == "claude" or "/claude/versions/" in target \
+            or (argv and b"/claude/versions/" in argv[0]):
+        return True
+    return exe in ("node", "node.exe", "bun") and ("/claude" in rest or "claude-code" in rest or "/.claude/" in rest)
+
+
+def _ancestors():
+    """Parent, grandparent, ... up to (not including) pid 1; stops at the first unreadable one."""
     pid, seen = os.getppid(), set()
     while pid > 1 and pid not in seen:
         seen.add(pid)
+        yield pid
         try:
-            argv = Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")
-            stat = Path(f"/proc/{pid}/stat").read_text()
-        except OSError:
-            return -1
-        exe = os.path.basename(argv[0].decode(errors="replace")).lower() if argv and argv[0] else ""
-        rest = b" ".join(argv[1:]).decode(errors="replace").lower()
-        if exe == "claude" or exe.startswith("claude-"):
+            pid = int(Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[1])
+        except (OSError, IndexError, ValueError):
+            return
+
+
+def _cc_pid() -> int:
+    """shared.find_cc_ancestor_pid's rule, read from /proc: that one needs psutil, which only the skill
+    venv has, and returns -1 SILENTLY under the system python."""
+    for pid in _ancestors():
+        if _is_cc(pid):
             return pid
-        # The native build runs as <dir>/claude/versions/<version>: argv[0] can be the version
-        # number, so the process name and the executable path are checked as well.
-        comm = stat[stat.find("(") + 1:stat.rfind(")")].lower()
-        try:
-            target = os.readlink(f"/proc/{pid}/exe")
-        except OSError:
-            target = ""
-        if comm == "claude" or "/claude/versions/" in target \
-                or (argv and b"/claude/versions/" in argv[0]):
-            return pid
-        if exe in ("node", "node.exe", "bun") and ("/claude" in rest or "claude-code" in rest or "/.claude/" in rest):
-            return pid
-        pid = int(stat.rsplit(")", 1)[1].split()[1])
     return -1
 
 
@@ -110,6 +125,64 @@ def _argv(pid: int):
         return [x.decode(errors="replace") for x in Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")]
     except (OSError, IndexError):
         return None
+
+
+# Memory cap (bin/role-cap-exec.sh): with CLAUDE_CODE_TOOL_MEMORY_LIMIT set, Claude Code runs every Bash command of a
+# role, background ones included, in `claude-code-bash`, a cgroup beside the role's own. The listener and the reader
+# are started from Bash, so they would sit under the cap, and a kernel kill at the cap picks the largest process
+# there, which can be the reader rather than a runaway spread over many small ones. They move to the role claude's own
+# cgroup (no cap; the role's lifetime) first thing; a failed move is logged and changes nothing else. Nested (claude
+# itself under a cap): stay. Without a cap this does nothing.
+_CAP = "claude-code-bash"
+
+
+def _cgroup_of(pid) -> str:
+    try:
+        for line in Path(f"/proc/{pid}/cgroup").read_text().splitlines():
+            if line.startswith("0::"):
+                return line[3:]
+    except (OSError, UnicodeDecodeError):   # a cgroup name is bytes; read_text decodes it as UTF-8
+        pass
+    return ""
+
+
+def _leave_tool_cap(pids, cc=None) -> str:
+    """Move `pids` from the role's command cap into the cgroup of the claude that owns the cap. Returns what happened.
+
+    Claude Code makes the cap in the parent dir of its own cgroup, so its owner is the process whose cgroup is a SIBLING
+    of the cap. Candidates, in order: each ancestor, then `cc` (the pump's recorded claude, for a pump that a
+    self-reload finds reparented). The first sibling wins; the first process that looks like Claude Code but is not a
+    sibling (claude itself under a cap, a nested session) ends the search: stay. A claude found by name alone is never
+    trusted (a session started as the versioned binary is not named claude, and its ancestor is then another role's
+    claude)."""
+    parts = _cgroup_of(os.getpid()).strip("/").split("/")
+    if _CAP not in parts:
+        return ""
+    cap = "/" + "/".join(parts[:parts.index(_CAP) + 1])
+    parent = cap.rsplit("/", 1)[0]
+    dest = None
+    for pid in list(_ancestors()) + ([cc] if cc and cc > 0 else []):
+        g = _cgroup_of(pid)
+        if g and g != cap and g.rsplit("/", 1)[0] == parent and _CAP not in g.strip("/").split("/"):
+            dest = g
+            break
+        if _is_cc(pid):
+            return f"tool cap: claude {pid} is not beside the cap {cap} (its cgroup {g or '?'}), staying"
+    if dest is None:
+        return f"tool cap: no process beside the cap {cap} among the ancestors, staying"
+    procs = os.path.join(os.environ.get("BUS_INBOX_CGROUP_ROOT") or "/sys/fs/cgroup", dest.strip("/"), "cgroup.procs")
+    moved, failed = [], []
+    for pid in pids:
+        if not pid or _CAP not in _cgroup_of(pid).strip("/").split("/"):
+            continue
+        try:
+            with open(procs, "w") as fh:
+                fh.write(str(pid))
+            moved.append(str(pid))
+        except OSError as exc:
+            failed.append(f"{pid} ({exc.strerror or exc})")
+    return (f"tool cap: moved {' '.join(moved) or 'nothing'} from {cap} to {dest}"
+            + (f"; NOT moved: {', '.join(failed)}" if failed else ""))
 
 
 def _alive(p: P, name: str):
@@ -205,6 +278,9 @@ def _pump(argv) -> int:
     inh_fd = int(argv[argv.index("--inherited-listener-fd") + 1]) if "--inherited-listener-fd" in argv else None
     inh_pid = int(argv[argv.index("--inherited-listener-pid") + 1]) if "--inherited-listener-pid" in argv else None
     p = P(name)
+    msg = _leave_tool_cap([os.getpid()] + ([inh_pid] if inh_pid else []), cc)
+    if msg:
+        _plog(msg)
     if inh_fd is not None and inh_pid is not None:
         # ADOPT our own claim: same pid, same client, same pipe. Never "already running" against ourselves.
         fd, cpid = inh_fd, inh_pid
@@ -388,6 +464,14 @@ def wait(name: str, max_s: float) -> int:
         print(f"[bus-inbox] READER ALREADY RUNNING for {name}: another `wait` holds it; this one read "
               f"nothing. Do not re-arm until that one completes (`bus-inbox.py status {name}`).")
         return 3
+    # Only the reader leaves the cap: its shell stays (the shell's whole command may be more than this wait).
+    msg = _leave_tool_cap([os.getpid()])
+    if msg:
+        try:
+            with open(p.err, "a") as fh:
+                fh.write(f"{time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())} reader[{os.getpid()}] {msg}\n")
+        except OSError:
+            pass
     t0 = time.monotonic()
     while True:
         out = None

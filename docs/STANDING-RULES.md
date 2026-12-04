@@ -35,7 +35,8 @@ Settings example (project `.claude/settings.json`):
   "PreToolUse": [
     {"matcher": "Read", "hooks": [{"type": "command", "command": "$CLAUDE_PROJECT_DIR/bin/hooks/gate-read-size.sh"}]},
     {"matcher": "Agent", "hooks": [{"type": "command", "command": "$CLAUDE_PROJECT_DIR/bin/hooks/fable-call-log.sh"}]},
-    {"matcher": "Bash", "hooks": [{"type": "command", "command": "$CLAUDE_PROJECT_DIR/bin/hooks/gate-rm-glob-var.sh"}]},
+    {"matcher": "Bash", "hooks": [{"type": "command", "command": "$CLAUDE_PROJECT_DIR/bin/hooks/gate-rm-glob-var.sh"},
+                                  {"type": "command", "command": "$HOME/<engine>/bin/hooks/tool-cap-swap.sh", "timeout": 10}]},
     {"matcher": "mcp__<connector>__(teams_chat_send|teams_channel_send|mail_send)", "hooks": [{"type": "command", "command": "$CLAUDE_PROJECT_DIR/bin/hooks/gate-outbound-draft.sh"}]},
     {"matcher": "mcp__<connector>__(teams_chat_send|teams_chat_reply|teams_channel_send|teams_channel_reply|mail_send|mail_reply|mail_forward)", "hooks": [{"type": "command", "command": "$HOME/<engine>/bin/hooks/gate-outbound-reply.sh"}]}
   ],
