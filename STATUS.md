@@ -121,8 +121,17 @@ classes (`page`, `action`, `info`), maintenance mute, one log line per decision
 ([docs/OPERATOR-PAGING.md](./docs/OPERATOR-PAGING.md)).
 
 **Bus for roles and daemons.** `bin/bus-inbox.py` (one listener and a blocking
-reader per role, [docs/BUS-INBOX.md](./docs/BUS-INBOX.md)) and `bin/bus-send.py`
-(bus messages from daemons and cron jobs).
+reader per role, or the bus follower as a plugin monitor, `plugins/team-bus`;
+[docs/BUS-INBOX.md](./docs/BUS-INBOX.md)) and `bin/bus-send.py` (bus messages from
+daemons and cron jobs). Progress goes to `bin/status-line.sh`, not the bus; a gate
+refuses a worker's progress line to the orchestrator.
+
+**Role launch and context.** The role file in the system prompt, per-role `.env`,
+`.args` and MCP server set (`bin/lib/role-launch.sh`); each role in its own systemd
+user scope under Claude Code's command memory cap (`bin/role-cap-exec.sh`,
+`config/memory-cap.conf`); clear and re-brief at the next dispatch
+(`bin/dispatch.sh`, `bin/lib/boundary.sh`, `bin/role-digest.sh`). README "Role
+launch", "Clear at the next dispatch" and "Safety and unattended running".
 
 **Observer and capability probe.** `bin/observer.sh` (model-backed adviser and run
 audit, recommends only) and `bin/capability-probe.sh` (privileged-action check,

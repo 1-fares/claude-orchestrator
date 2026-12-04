@@ -262,3 +262,22 @@ long-message delivery the orchestrator depends on, the short `/is` invocation,
 auto-start handling, tests, and docs. A2A/MCP are not a better foundation: the
 localhost websocket bus (push-wake through a blocking reader per role) is correctly
 scoped for single-user/local/trusted use; A2A targets cross-org networked agents.
+
+---
+
+## Follow-ups of the role launch, dispatch and bus follower work
+
+Not built when those were added (STATUS.md "Role launch and context"):
+
+- **Idle clear.** The compaction watchdog compacts an idle worker; at a unit boundary
+  (`bin/lib/boundary.sh`) it could clear and re-brief it instead, after it has been idle for a
+  while, and drive the clear from the daemon rather than from the orchestrator's own
+  `bin/dispatch.sh` call.
+- **Memory cap explain line.** A Bash result whose command the kernel killed at the role's cap
+  says nothing about the cap; a PostToolUse hook that compares the cap's `memory.events`
+  `oom_kill` before and after the command could add one line saying so.
+- **Bus follower.** Show a message from outside the team only as a pointer to its inbox line;
+  a checker that reports a follower whose heartbeat (`status`: `hb_age`, `stall_age`) has
+  stopped while lines wait.
+- **Daemon notices to a file.** bus-inbox has no hold for daemon all-clear notices; where they
+  wake a role for nothing, divert them to a file the way `bin/status-line.sh` takes progress.

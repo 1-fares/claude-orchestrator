@@ -1014,7 +1014,8 @@ claude-orchestrator/
 ├── README.md  CLAUDE.md  STATUS.md  BACKLOG.md  LICENSE
 ├── RULES-IN-FORCE.example.md # template for the standing-rules card
 ├── .claude/settings.json     # deny-list (hook wiring example: docs/STANDING-RULES.md)
-├── config/                   # shipped defaults: mcp-roles.conf, outbound gate lists, privacy lists
+├── config/                   # shipped defaults: mcp-roles.conf, memory-cap.conf, clear-at-dispatch.roles,
+│                             # outbound gate lists, privacy lists (a deployment overrides them in $DEPLOY_DIR)
 ├── plugins/team-bus/         # the bus follower as a Claude Code plugin monitor
 ├── roles/                    # one prompt per role (incl. integrator, communicator)
 │   └── _TEMPLATE.md          # for orchestrator-authored ad-hoc roles
