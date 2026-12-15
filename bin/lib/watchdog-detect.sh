@@ -13,6 +13,8 @@
 #   USAGE_RE        markers of the usage-limit dialog (auto-recoverable stall)
 #   NATIVE_USAGE_RE Claude Code's own usage-wait banner (CLAUDE_CODE_RETRY_WATCHDOG=1)
 #   VOLATILE_RE     per-second-volatile chrome stripped before fingerprinting
+#   _fold_box_text  stdin pane text -> the same with an input box of any height as one
+#                   empty row; a caller runs a capture through it before the rest
 #   _classify_text  stdin pane text ->
 #                   "active" | "stalled-usage" | "stalled-api" | "awaiting-input"
 #   _is_busy_text   stdin pane text -> exit 0 iff a spinner is shown
@@ -103,6 +105,36 @@ NATIVE_USAGE_RE='^[[:space:]]*✻[[:space:]]+[[:alnum:]][[:alnum:] -]* limit rea
 # spinner line, its elapsed timer + token counter, the monitor status, and the
 # rotating input-box placeholder.
 VOLATILE_RE='esc to interrupt|Working|Thinking|for [0-9]+s|\([0-9]+m|\([0-9]+s|↓|tokens| monitor|-- INSERT --|⏵⏵|bypass permissions|^[[:space:]]*$|^❯'
+
+# _fold_box_text: stdin = pane text -> the same text, the input box at its foot
+# reduced to one empty prompt row. The detectors below read the last 8, 15, 25
+# or 40 rows, which fits an empty box: a draft of a few rows pushed the usage
+# banner or the spinner out of them, one taller than the box can show also takes
+# the '❯' off the screen (its top border then reads "─── ↑ N more ───"), and what
+# the draft says was read as output. The box is the one _ti_scan in
+# bin/lib/tmux-input.sh finds: a '❯' at column 0 right under a border, or the
+# "↑ N more" border; then text up to the closing border, and for the second at
+# most three footer rows. Menus and dialogs have none and pass as they are.
+_fold_box_text() {
+  awk '
+    { l[NR] = $0 }
+    function border(s) { return s ~ /^[[:space:]]*─/ }
+    END {
+      for (top = NR - 1; top > 0; top--) {
+        scrolled = (l[top] ~ /^(─)+ ↑ [0-9]+ more (─)*[[:space:]]*$/)
+        if (scrolled || (border(l[top]) && l[top + 1] ~ /^❯/)) break
+      }
+      if (top > 0) {
+        for (end = top + 1; end <= NR && !border(l[end]); end++) ;
+        rows = 0; for (i = end + 1; i <= NR; i++) if (l[i] !~ /^[[:space:]]*$/) rows++
+        if (end > NR || (scrolled && rows > 3)) top = 0
+      }
+      for (i = 1; i <= NR; i++) {
+        if (top > 0 && i == top + 1) { print "❯"; i = end }
+        print l[i]
+      }
+    }'
+}
 
 # _classify_text: stdin = pane text -> echoes
 #   active | stalled-usage | stalled-api | awaiting-input

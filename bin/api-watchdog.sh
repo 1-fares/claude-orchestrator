@@ -775,7 +775,7 @@ _native_release() {
   fi
   [ -n "${TI_HELD_SUBMITTED:-}" ] && typed="$typed (held prompt of ours submitted first)"
   if [ "$ok" = 1 ]; then
-    after="$(tmux capture-pane -t "$wid" -p 2>/dev/null)"
+    after="$(tmux capture-pane -t "$wid" -p 2>/dev/null | _fold_box_text)"
     boxnow="$(ti_input_line "$wid" 2>/dev/null)"; boxrc=$?
     if [ "$boxrc" != 0 ]; then
       sent="send-now not pressed: the input box could not be read after our line"
@@ -838,7 +838,7 @@ scan_once() {
   tmux list-windows -t "$TEAM_SESSION" -F '#{window_id}'$'\t''#{window_name}' 2>/dev/null \
   | while IFS=$'\t' read -r wid name; do
       [ -n "$name" ] || continue
-      visible="$(tmux capture-pane -t "$wid" -p 2>/dev/null)"
+      visible="$(tmux capture-pane -t "$wid" -p 2>/dev/null | _fold_box_text)"
       state="$(printf '%s' "$visible" | _classify_text)"
       busy=0; printf '%s' "$visible" | _is_busy_text && busy=1
       # u_native: Claude Code's own usage-wait banner is on screen. u_listed: the

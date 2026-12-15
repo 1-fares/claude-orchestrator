@@ -44,7 +44,7 @@ check_once() {
   while IFS=$'\t' read -r _pid wid role; do
     [ -n "${wid:-}" ] && [ -n "${role:-}" ] || continue
     nroles=$((nroles + 1))
-    if ! pane="$(tmux capture-pane -t "$wid" -p 2>/dev/null)"; then
+    if ! pane="$(tmux capture-pane -t "$wid" -p 2>/dev/null | _fold_box_text)"; then
       waits "$role" "its pane ($wid) could not be read, so it is not verified"; continue
     fi
     if printf '%s' "$pane" | _is_native_usage_text; then

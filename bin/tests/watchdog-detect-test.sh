@@ -345,6 +345,46 @@ eq "queue hint alt+enter: no tmux name here, nothing" "$(queued 'alt+enter' | _n
 eq "queue hint F5: no tmux name here, nothing" "$(queued 'F5' | _native_send_now_keys_text)" ""
 eq "no queue hint: nothing" "$(native_banner | _native_send_now_keys_text)" ""
 
+# A draft taller than one row pushes the output above it out of the rows that the detectors read. The screens are real
+# captures (bin/tests/fixtures/tmux-input/, described in tmux-input-real-screens.test.sh), with one line put above the box.
+# real_box <fixture> <line>...: the capture as plain text, the lines in place of the notice rows above the box.
+real_box() {
+  local f="$repo/bin/tests/fixtures/tmux-input/$1.raw"; shift
+  sed $'s/\x1b\\[[0-9;:?]*[A-Za-z]//g' "$f" | LINES_IN="$(printf '%s\n' "$@")" awk '
+    { l[NR] = $0 } /^(─)+( ↑ [0-9]+ more (─)+)?$/ && !top { top = NR }
+    END { for (i = 1; i < top - 1; i++) print l[i]; print ENVIRON["LINES_IN"]; for (i = top; i <= NR; i++) print l[i] }'
+}
+limit="  ⎿  You've hit your weekly limit · resets Nov 12, 3pm"
+refused="  ⎿  API Error: Connection error. (Retrying may help.)"
+classify_folded() { _fold_box_text | _classify_text; }
+echo "a tall input box:"
+for fx in 2.1.330-held-tall 2.1.330-scrolled-insert 2.1.330-scrolled-normal 2.1.337-80x24-scrolled-midword; do
+  eq "$fx: a usage banner above the box classifies stalled-usage" "$(real_box "$fx" "$limit" | classify_folded)" "stalled-usage"
+  eq "$fx: an API error above the box classifies stalled-api" "$(real_box "$fx" "$refused" | classify_folded)" "stalled-api"
+  eq "$fx: the banner quoted in prose above the box classifies active" \
+     "$(real_box "$fx" "● The role stopped with \"You've hit your weekly limit · resets Nov 12, 3pm\"." | classify_folded)" "active"
+  eq "$fx: a spinner above the box classifies active, also under an old error" \
+     "$(real_box "$fx" "$refused" "· Working… (39m 12s · ↓ 34.4k tokens · esc to interrupt)" | classify_folded)" "active"
+done
+# draft <rows> <first row>: an idle pane whose box holds a draft of that many rows
+draft() {
+  local i; printf '● Done.\n────────────\n❯ %s\n' "$2"
+  for i in $(seq 2 "$1"); do printf '  row %s\n' "$i"; done
+  printf '────────────\n  -- INSERT -- ⏵⏵ bypass permissions on\n'
+}
+eq "a limit message typed into the box classifies active" "$(draft 3 "ask why: wait for limit to reset" | classify_folded)" "active"
+eq "a box of 30 rows folds to its first, empty" "$(draft 30 "some text" | _fold_box_text)" "$(printf '● Done.\n────────────\n❯\n────────────\n  -- INSERT -- ⏵⏵ bypass permissions on')"
+eq "a draft growing by a row is no progress" "$(draft 4 a | _fold_box_text | _fingerprint_text)" "$(draft 5 a | _fold_box_text | _fingerprint_text)"
+for fx in usage_dialog menu confirm modal_confirm usage_banner native_banner wedged_a think_a idle_panel usage_no_prompt; do
+  eq "$fx: classified the same when folded" "$("$fx" | classify_folded)" "$("$fx" | _classify_text)"
+done
+eq "a dialog is left as it is" "$({ usage_dialog; menu; confirm; } | _fold_box_text)" "$(usage_dialog; menu; confirm)"
+for f in usage-dialog model-picker trust-menu-down config-dialog permissions-dialog resume-dialog transcript-keys-busy; do
+  raw="$(sed $'s/\x1b\\[[0-9;:?]*[A-Za-z]//g' "$repo/bin/tests/fixtures/tmux-input/$f.raw")"
+  eq "$f: classified the same when folded" "$(printf '%s\n' "$raw" | classify_folded)" "$(printf '%s\n' "$raw" | _classify_text)"
+done
+eq "api-watchdog.sh folds the capture its scan reads" "$(grep -cE '^ +visible="\$\(tmux capture-pane .* \| _fold_box_text\)"$' "$repo/bin/api-watchdog.sh")" 1
+
 echo "api-stall patterns vs prose:"
 eq "'iterate over the limited set' classifies active" "$(prose_rate | _classify_text)" "active"
 eq "'Added rate limiting to the HTTP client' classifies active" "$(prose_line 'Added rate limiting to the HTTP client.' | _classify_text)" "active"
