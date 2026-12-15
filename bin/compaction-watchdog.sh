@@ -466,11 +466,15 @@ is_busy() {
   grep -qiE 'esc to interrupt|working(…|\.\.\.)|thinking(…|\.\.\.)|press up to edit queued' <<<"$(printf '%s' "$1" | tail -n 8)"
 }
 
-# Classify the input line: empty | shadow | real.
+# input_class <target> <plain> <etxt>: classify the input line: empty | shadow | real.
 #   plain = ANSI-stripped pane (is there any text?)
 #   etxt  = pane WITH escapes (dim/faint shadow marker \e[2m / \e[0;2m)
+# A text taller than the box scrolls it: the top border reads `↑ N more` and the prompt row is off screen, so the last
+# prompt char on the pane is one in the scrollback, or there is none and the box would read as empty. The box reader of
+# bin/lib/tmux-input.sh knows that box; what it holds is typed text (a placeholder is one short line), so it is real.
 input_class() {
-  local plain="$1" etxt="$2" stripped eline
+  local t="$1" plain="$2" etxt="$3" stripped eline
+  if _ti_scan "$t" && [ "$TI_HAS_BOX" = 1 ] && [ "$TI_SCROLLED" = 1 ]; then echo real; return; fi
   # Content after the last prompt char. Delete UTF-8 non-breaking space (C2 A0,
   # which Claude Code renders after the prompt and which [[:space:]] does NOT match)
   # and all ASCII whitespace, so an empty prompt reads as empty, not as "real text".
@@ -798,7 +802,7 @@ pending_rebrief() {
   etxt="$(tmux_o capture-pane -e -t "$t" -p 2>/dev/null)"
   txt="$(printf '%s' "$etxt" | strip_ansi)"
   if [ -z "$txt" ] || is_busy "$txt"; then _pending_wait "pane busy or empty"; return 0; fi
-  case "$(input_class "$txt" "$etxt")" in
+  case "$(input_class "$t" "$txt" "$etxt")" in
     real) _pending_wait "real unsubmitted text on the input line"; return 0 ;;
   esac
   if { [ -z "$role" ] && send_rebrief "$t" noblind; } || { [ -n "$role" ] && idle_dispatch "$role" --rebrief-only >/dev/null; }; then
@@ -870,7 +874,7 @@ notify_orch_worker_wedged() {
   oet="$(tmux_o capture-pane -e -t "$ot" -p 2>/dev/null)"
   otxt="$(printf '%s' "$oet" | strip_ansi)"
   if [ -z "$otxt" ] || is_busy "$otxt"; then log "[$role] wedge-notice deferred (orchestrator busy/empty)"; return; fi
-  case "$(input_class "$otxt" "$oet")" in
+  case "$(input_class "$ot" "$otxt" "$oet")" in
     real) log "[$role] wedge-notice deferred (orchestrator has real unsubmitted input)"; return ;;
   esac
   local msg="[compaction-watchdog] Worker '${role}' is at an unrecoverable context ceiling (${cstate}); compaction cannot recover it. You own retire+respawn: please retire and respawn '${role}'. Its task state is on disk / in its PR; rebrief it fresh." rc
@@ -940,7 +944,7 @@ probe_blind_alarm() {
     local ot oet otxt; ot="$(orch_target)" || return 0
     oet="$(tmux_o capture-pane -e -t "$ot" -p 2>/dev/null)"; otxt="$(printf '%s' "$oet" | strip_ansi)"
     if [ -z "$otxt" ] || is_busy "$otxt"; then return 0; fi
-    case "$(input_class "$otxt" "$oet")" in real) return 0 ;; esac
+    case "$(input_class "$ot" "$otxt" "$oet")" in real) return 0 ;; esac
     local msg="[compaction-watchdog] Worker '${role}' is probe-blind (${n} cycles): I cannot read its context % to compact it early (likely a large context overflowing /context in fullscreen TUI). I have driven a /compact on it; if it wedges, retire+respawn." rc
     ti_send "$ot" "$msg" clear; rc=$?
     [ -n "${TI_DISCARDED:-}" ] && log "[$role] probe-blind notice cleared typed text from the orchestrator box first: [$TI_DISCARDED]"
@@ -1131,7 +1135,7 @@ process_target() {
       return
     fi
   else
-    case "$(input_class "$txt" "$etxt")" in
+    case "$(input_class "$t" "$txt" "$etxt")" in
       real) log "[$role] skip: real unsubmitted text on input line"; return ;;
     esac
 

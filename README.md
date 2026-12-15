@@ -891,7 +891,10 @@ escalated: the orchestrator auto-recovers via `/clear` + a rebrief from
 `state.md`; a worker gets a durable marker, an operator notice of class
 `action`, and a retire+respawn request posted into the orchestrator pane.
 Before the guard covered all windows, a default-model worker in that state was
-invisible to the daemon and stalled the run until a human noticed.
+invisible to the daemon and stalled the run until a human noticed. The guard
+clears a short draft from the input box and logs its text; a text taller than
+the box (top border `↑ N more`) is refused and logged instead, unless it is the
+end of a text the engine itself sent to that pane.
 
 A probe that parses empty for 3 consecutive cycles (`COMPACT_PROBE_FAIL_ALARM`)
 or fails the startup check makes the role probe-blind, so a Claude Code

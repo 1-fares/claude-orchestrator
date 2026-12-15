@@ -76,6 +76,23 @@ for fx in model-picker trust-menu-down menu-above-box usage-dialog config-dialog
   else fail=1; echo "  FAIL $fx: ti_send rc $rc, key sent: ${sent:-no}"; fi
 done
 
+# A scrolled box that does not hold our own sent text is a person's draft, of which only the end shows: not even a send
+# with clear touches it. The box can also fill between the first scan and the clear (a paste): the last pass
+# shows an empty box once, then the scrolled one.
+for fx in 2.1.330-scrolled-insert 2.1.330-scrolled-normal late; do
+  n=$((n+1)); sent=""; reads="$(mktemp)"
+  ti_tmux() { case "$1" in
+    capture-pane) echo >> "$reads"
+      if [ "$fx" != late ]; then cat "$FX/$fx.raw"
+      elif [ "$(wc -l < "$reads")" = 1 ]; then cat "$FX/2.1.330-insert-empty.raw"; else cat "$FX/2.1.330-scrolled-insert.raw"; fi ;;
+    send-keys) sent="$sent $4" ;; esac; }
+  TI_KEY_PAUSE=0 TI_SUBMIT_WAIT=0 TI_SETTLE_TRIES=1 ti_send x "/context" clear; rc=$?
+  if [ "$rc" = 1 ] && [ -z "$sent" ] && [[ "$TI_REFUSED" == "the box holds typed text, more than it shows: idle 15 min)"* ]]; then
+    echo "  ok   scrolled draft ($fx), send with clear: refused, no key"
+  else fail=1; echo "  FAIL scrolled draft ($fx), send with clear: rc $rc, keys:${sent:-none}, refused: ${TI_REFUSED:0:60}"; fi
+  rm -f "$reads"
+done
+
 # With no box and no footer drawn, a claude pane is refused (rc 1, no key), and so is a pane
 # whose command cannot be read or is not a shell; only a shell pane gets rc 2 (the caller may type blind).
 PANECMD=""
