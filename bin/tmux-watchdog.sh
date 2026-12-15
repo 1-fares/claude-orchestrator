@@ -77,7 +77,13 @@ if [ -f "$pidf" ]; then
   fi
 fi
 echo $$ > "$pidf"
-trap 'rm -f "$pidf"' EXIT
+# As in the other watchdogs: the cleanup ignores a second TERM or INT (`timeout` signals its child, then its process
+# group), and the loop waits on a background sleep, so the TERM trap runs at once and ends the sleep too. Only the sleep:
+# the daemons that this one restarted are its children as well.
+_sleep_pid=""
+_twd_cleanup() { trap '' TERM INT; rm -f "$pidf"; [ -z "$_sleep_pid" ] || kill "$_sleep_pid" 2>/dev/null; }
+trap _twd_cleanup EXIT
+trap 'exit 0' TERM INT
 
 now() { date +%s; }
 iso() { date -u -d "@${1:-$(now)}" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u +%Y-%m-%dT%H:%M:%SZ; }
@@ -365,5 +371,6 @@ while true; do
       write_state idle "$nowts" "$since"
     fi
   fi
-  sleep "$interval"
+  sleep "$interval" & _sleep_pid=$!
+  wait "$_sleep_pid" 2>/dev/null; _sleep_pid=""
 done

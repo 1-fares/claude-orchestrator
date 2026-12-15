@@ -8,7 +8,8 @@
 #   1  behaviour: the real cleanup line of each watchdog, with the script's own two trap lines, run in a stand-in
 #      daemon. Its `rm` marks the entry into the cleanup and waits 0.5 s, so the second TERM lands inside the cleanup.
 #   2  behaviour: the same for the EXIT trap of api-watchdog.sh, whose TERM trap is another one.
-#   3  structure: a cleanup function that ignores the signals is called from its EXIT trap only; called in the normal
+#   3  behaviour: tmux-watchdog.sh itself under a real `timeout`, which sends both TERMs at once, 40 times.
+#   4  structure: a cleanup function that ignores the signals is called from its EXIT trap only; called in the normal
 #      flow it would leave the daemon deaf to TERM.
 # Only processes this test starts are signalled; no tmux, no bus, no team directory.
 set -uo pipefail
@@ -47,7 +48,7 @@ run() {
 }
 
 echo "1. the watchdogs with a cleanup function"
-specs="compaction-watchdog:_compact_cleanup:_COMPACT_PIDF disk-tmp-watchdog:_dtw_cleanup:_DTW_PIDF host-ram-watchdog:_hrw_cleanup:_HRW_PIDF"
+specs="compaction-watchdog:_compact_cleanup:_COMPACT_PIDF disk-tmp-watchdog:_dtw_cleanup:_DTW_PIDF host-ram-watchdog:_hrw_cleanup:_HRW_PIDF tmux-watchdog:_twd_cleanup:pidf"
 for spec in $specs; do
   IFS=: read -r f fn var <<<"$spec"
   def="$(grep -E "^$fn\(\) \{.*\}$" "$repo/bin/$f.sh")"
@@ -66,7 +67,22 @@ stand_in api-watchdog watchdog_pidf "" "$t1" "$t2"
 ck "api-watchdog: one TERM: the pidfile is removed" "$(run api-watchdog 0)" removed
 ck "api-watchdog: a second TERM inside the cleanup: the pidfile is still removed" "$(run api-watchdog 1)" removed
 
-echo "3. a cleanup that ignores the signals runs from its EXIT trap only"
+echo "3. tmux-watchdog.sh under timeout"
+mkdir "$W/bin"; printf '#!/bin/sh\nexit 0\n' > "$W/bin/tmux"; chmod +x "$W/bin/tmux"
+# under_timeout <n>: start it on a team directory of its own, one TERM to timeout; prints what became of the pidfile
+under_timeout() {
+  local td="$W/team.$1" p; mkdir "$td"; : > "$td/active"
+  env -u NTFY_URL PATH="$W/bin:$PATH" TEAM_DIR="$td" TEAM_DIR_ALLOW_OVERRIDE=1 NOTIFY_SINK="$td/notify" \
+    timeout 60 bash "$repo/bin/tmux-watchdog.sh" >/dev/null 2>&1 & p=$!
+  for _ in $(seq 1 300); do [ -s "$td/health/tmux.json" ] && break; sleep 0.05; done
+  [ -e "$td/tmux-watchdog.pid" ] || { echo no-pidfile; return; }
+  kill -TERM "$p"; wait "$p" 2>/dev/null
+  [ -e "$td/tmux-watchdog.pid" ] && echo left || echo removed
+}
+for i in $(seq 1 40); do under_timeout "$i" > "$W/ut.$i" & [ $((i % 8)) = 0 ] && wait; done; wait
+ck "tmux-watchdog: 40 stops by timeout: the pidfile is removed each time" "$(cat "$W"/ut.* | sort | uniq -c | tr -s ' ')" " 40 removed"
+
+echo "4. a cleanup that ignores the signals runs from its EXIT trap only"
 for spec in $specs; do
   IFS=: read -r f fn _ <<<"$spec"
   ck "$f: $fn is called from its EXIT trap only" \
