@@ -73,6 +73,61 @@ pane nd --mode insert --box "half a draft"; cw "do_nudge $SES:nd 72"
   && grep -q "nudge not sent: the box holds typed text: half a draft" "$T/cw.log" && ok "do_nudge over a draft: refused and logged, the draft is still there" \
   || bad "nudge: $(tr '\n' '|' < "$T/nd.log" 2>/dev/null) :: $(tail -1 "$T/cw.log")"
 
+echo "== a draft taller than the box (scrolled, the prompt row off screen) is never cleared"
+# sc <label> <screen> <shell code>: run it with tmux replaced by a stand-in that shows a captured screen and records the
+# keys in $T/<label>.keys; C-u and Enter empty the box, typed text shows on its prompt row. The log is $T/<label>.cwlog.
+FX="$repo/bin/tests/fixtures/tmux-input"
+cat > "$T/standin.sh" <<'STANDIN'
+CANARY_PENDING=0; EMPTY="$FX/2.1.330-insert-empty.raw"; : > "$KEYS"; printf '%s\n' "$SCREEN" > "$KEYS.screen"
+tmux_o() {
+  case "$1" in
+    capture-pane) cat "$(cat "$KEYS.screen")" ;;
+    display-message) echo "%1 4242" ;;
+    send-keys)
+      shift 3; _k="$*"; printf '%s\n' "${_k:0:60}" >> "$KEYS"
+      case "$1" in
+        C-u|Enter) printf '%s\n' "$EMPTY" > "$KEYS.screen" ;;
+        -l) awk -v t="$2" 'index($0, "❯") { print "❯\xc2\xa0" t; next } { print }' "$EMPTY" > "$KEYS.raw"; printf '%s\n' "$KEYS.raw" > "$KEYS.screen" ;;
+      esac ;;
+  esac
+}
+orch_target() { echo x:0; }
+pane_session() { echo "sess-1 "; }
+probe_pct_from_jsonl() { echo 92; }
+STANDIN
+sc() {
+  FX="$FX" SCREEN="$FX/$2.raw" KEYS="$T/$1.keys" COMPACT_IDLE_SEC=0 TI_KEY_PAUSE=0 TI_SUBMIT_WAIT=0 \
+    cw "LOG='$T/$1.cwlog'; . '$T/standin.sh'; $3"
+}
+TWICE='process_target orchestrator x:0 1 1; process_target orchestrator x:0 1 1'   # the first pass only records the pane
+sc ctl 2.1.330-insert-empty "$TWICE"
+grep -q '^-l /compact ' "$T/ctl.keys" && ok "control: an empty box at 92% gets the forced /compact" || bad "control: $(tr '\n' '|' < "$T/ctl.keys")"
+for s in insert normal; do
+  sc "sp$s" "2.1.330-scrolled-$s" "$TWICE"
+  [ ! -s "$T/sp$s.keys" ] && grep -qF '[orchestrator] skip: real unsubmitted text on input line' "$T/sp$s.cwlog" \
+    && ok "process_target at 92%, scrolled draft ($s): no key, skipped as real text" || bad "scrolled $s: keys $(tr '\n' '|' < "$T/sp$s.keys") :: $(tail -1 "$T/sp$s.cwlog" | cut -c1-160)"
+done
+sc sw 2.1.330-scrolled-insert 'notify_orch_worker_wedged worker limit'
+[ ! -s "$T/sw.keys" ] && grep -qF 'wedge-notice deferred (orchestrator has real unsubmitted input)' "$T/sw.cwlog" \
+  && ok "the wedge notice into the orchestrator pane: no key, deferred" || bad "wedge notice: keys $(tr '\n' '|' < "$T/sw.keys")"
+sc sb 2.1.330-scrolled-insert 'probe_blind_alarm worker x:1 3 0'
+[ ! -s "$T/sb.keys" ] && ok "the probe-blind alarm: no key, neither /compact nor the notice" || bad "probe-blind: keys $(tr '\n' '|' < "$T/sb.keys")"
+sc sr 2.1.330-scrolled-insert 'printf "sid=sess-1\nat=%s\n" "$(date +%s)" > "$CLEAR_PENDING"; pending_rebrief x:0; rm -f "$CLEAR_PENDING"'
+[ ! -s "$T/sr.keys" ] && grep -qF 'waits (real unsubmitted text on the input line)' "$T/sr.cwlog" \
+  && ok "the retried rebrief: no key, waits" || bad "pending rebrief: keys $(tr '\n' '|' < "$T/sr.keys")"
+# At the ceiling the input line is not classified first, so the refusal is ti_send's own.
+sc sc 2.1.330-scrolled-insert 'do_compact x:0; probe_pct x:0; do_clear_rebrief x:0'
+[ ! -s "$T/sc.keys" ] && grep -qF '/compact not seen submitted: the box holds typed text, more than it shows: idle 15 min)' "$T/sc.cwlog" \
+  && grep -qF '/clear not seen submitted on x:0 (the box holds typed text, more than it shows: ' "$T/sc.cwlog" \
+  && ok "/compact, /context and /clear sent straight at the pane: refused and logged, no key" || bad "direct: keys $(tr '\n' '|' < "$T/sc.keys") :: $(cut -c1-120 "$T/sc.cwlog" | tr '\n' '|')"
+# The same box holding the end of a text this engine sent to the pane (recorded in ti-sent/) is ours to clear.
+mkdir -p "$T/team/health/ti-sent"
+{ printf 'Your bus reader is not running (status: none; '; sed 's/\x1b\[[0-9;:?]*[A-Za-z]//g' "$FX/2.1.330-scrolled-insert.raw" | awk '/more ─/ { on = 1; next } /^─/ { on = 0 } on' | tr -s ' \n' '  '; echo; } > "$T/team/health/ti-sent/pane-1-4242.log"
+sc so 2.1.330-scrolled-insert 'do_compact x:0'
+[ "$(head -1 "$T/so.keys")" = C-u ] && grep -q '^-l /compact ' "$T/so.keys" \
+  && ok "a scrolled box that holds our own sent text: cleared, /compact typed" || bad "own text: keys $(tr '\n' '|' < "$T/so.keys") :: $(tail -1 "$T/so.cwlog" | cut -c1-160)"
+rm -f "$T/team/health/ti-sent/pane-1-4242.log"
+
 echo "== every clearing ti_send in the watchdog logs what it discarded"
 sites=0; unlogged=""
 while IFS=: read -r ln _; do

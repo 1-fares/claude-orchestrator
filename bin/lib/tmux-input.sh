@@ -269,9 +269,18 @@ _ti_held_is_ours() {
   return 1
 }
 
+# _ti_scrolled_draft <target>: 0 when the box just scanned is scrolled and what it shows is not the end of a text this
+# engine sent to the pane (_ti_held_is_ours). Sets TI_REFUSED. A scrolled box shows only its last rows, so a caller that
+# clears it cannot even log what it deletes, and only a long text gets there: a person's draft, or a prompt of ours.
+_ti_scrolled_draft() {
+  [ "$TI_SCROLLED" = 1 ] && ! _ti_held_is_ours "$1" "$TI_FULL" 1 || return 1
+  TI_REFUSED="the box holds typed text, more than it shows: $TI_TEXT"
+}
+
 # ti_send <target> <text> [clear]: force INSERT, empty the box if asked, type, confirm, submit. Without clear, a box that
 # holds text (a human's draft; the dim placeholder does not count) is refused before any key: a daemon never appends to,
-# submits or deletes it. TI_REFUSED says why a send was refused; TI_DISCARDED is the text a clear threw away. Exit 0 only when the
+# submits or deletes it. With clear, a scrolled box that holds a person's text is refused too (_ti_scrolled_draft).
+# TI_REFUSED says why a send was refused; TI_DISCARDED is the text a clear threw away. Exit 0 only when the
 # text was seen in the box and then seen gone; 1 failed or refused (a menu or picker open, a mode or text not as
 # expected, or no box in a pane that is not positively a shell); 2 no box in a shell pane, nothing sent (the caller
 # decides whether to type blind). With clear, a failure
@@ -286,6 +295,7 @@ ti_send() {
     TI_REFUSED="no input box on a claude pane"; return 1
   fi
   TI_HELD_SUBMITTED=""
+  [ -n "$clear" ] && _ti_scrolled_draft "$t" && return 1
   if [ -z "$clear" ] && [ -n "$TI_TEXT" ]; then
     # Only a caller that knows the role is (or just was) at the usage limit sets TI_HELD_OK=1: a recorded text back in
     # the box for any other reason (Up-recall, retyped) is a person's, and was already accepted once.
@@ -299,6 +309,7 @@ ti_send() {
   ti_force_insert "$t"; rc=$?
   [ "$rc" = 0 ] || { TI_REFUSED="INSERT not reached"; return 1; }
   if [ -n "$clear" ]; then
+    _ti_scrolled_draft "$t" && return 1   # as scanned by ti_force_insert: a person may have pasted since the first scan
     ti_clear "$t" || { TI_REFUSED="box not seen empty"; return 1; }
   else
     # Read again: a human may have started typing since the first scan.

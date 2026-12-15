@@ -127,6 +127,36 @@ transcript impl2 150000 "$(toolat 6 Bash '{"command": "bin/status-line.sh U9: wa
   "$(toolat 6 Bash "{\"command\": \"cat $T/team/handoff/U9.md\"}")" "$(toolat 6 Bash '{"command": "git commit -m \"U9B: other unit\" && echo AU9"}')"
 o="$(bnd impl2)"; [[ "$o" == "boundary: impl2: ok"* ]] &&
   ok "after the note only a status line, a read, bus messages, a ledger edit, the note itself and longer ids: not held" || bad "report calls aged the note" "$o"
+# aged <tool> <input json>: what the check says about the note when that call came after it.
+aged() {
+  toolat 6 "$1" "$2" > "$T/aged.jsonl"
+  python3 "$repo/bin/lib/role_state.py" check --role impl2 --team-dir "$T/team" --jsonl "$T/aged.jsonl" --messages "$T/messages.log" 2>&1
+}
+cmdjson() { python3 -c 'import json,sys; print(json.dumps({"command": sys.argv[1].replace("<NL>", "\n")}))' "$1"; }
+while IFS= read -r c; do
+  o="$(aged Bash "$(cmdjson "$c")")"
+  [[ "$o" == *"U9 (in-progress, note older than your work on it at "* ]] && ok "work beside a report ages the note: $c" || bad "not counted as work: $c" "$o"
+done <<'WORK'
+cd /w && git commit -am 'U9: other approach' && /e/bin/status-line.sh 'U9: reworked'
+/e/bin/status-line.sh 'U9: start'<NL>git commit -am U9
+/e/bin/status-line.sh 'U9: start' | tee U9.log
+/e/bin/status-line.sh "U9: $(git commit -qam U9 && echo done)"
+/e/bin/status-line.sh start # it's begun<NL>git commit -am 'U9'
+/e/bin/status-line.sh $'it\'s' && make U9 #'
+WORK
+while IFS= read -r c; do
+  o="$(aged Bash "$(cmdjson "$c")")"
+  [[ "$o" != *"fail ledger"* ]] && ok "only reports, the note stays current: $c" || bad "counted as work: $c" "$o"
+done <<'REPORT'
+cd /w && /e/bin/status-line.sh 'U9: pushed; waits for review && CI' 2>&1
+$ORCH_HOME/bin/status-line.sh "U9: pushed (2 files)"; python3 /e/bin/bus-send.py --to orchestrator \<NL> --text "done: U9"
+REPORT
+o="$(aged Write "{\"file_path\": \"$T/team/handoff/U7.md\", \"content\": \"state: waits for U9\"}")"
+[[ "$o" != *"fail ledger"* ]] && ok "the note of another unit that names this one does not age its note" || bad "another unit's note counted as work" "$o"
+for f in "$T/team/handoff/../U7.md" "$T/wt/handoff/U7.md"; do
+  o="$(aged Write "{\"file_path\": \"$f\", \"content\": \"state: waits for U9\"}")"
+  [[ "$o" == *"U9 (in-progress, note older than your work on it at "* ]] && ok "a file that is no note of the run ages it: ${f#"$T"/}" || bad "not counted as work: $f" "$o"
+done
 o="$(python3 "$repo/bin/lib/role_state.py" check --role impl2 --team-dir "$T/team" --jsonl "$T/no-such.jsonl" --messages "$T/messages.log" 2>&1)"
 [[ "$o" == *"fail ledger: 1 unit(s) owned and not finished, with no current handoff note: U9 (in-progress, note age unknown, transcript unreadable)"* ]] &&
   ok "a transcript that cannot be read: the note does not count" || bad "unreadable transcript" "$o"

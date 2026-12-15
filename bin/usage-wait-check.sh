@@ -13,7 +13,8 @@
 #   One line per role: "ok    <role>" or "WAIT  <role>: <what shows>", then a summary line. With --wait, polls every
 #   USAGE_WAIT_CHECK_POLL_SEC (10) seconds until no role waits or SEC have passed, and prints the last reading. A role
 #   on the usage-native list is released by api-watchdog within about a minute of the account's limit reading clear
-#   (section E of bin/api-watchdog.sh), so --wait 180 covers a release and its one repeat.
+#   (section E of bin/api-watchdog.sh), so --wait 180 covers a release and its one repeat. Not covered: a role that was
+#   released into a limit still standing less than NATIVE_EPISODE_GAP_SEC (30 minutes) ago is released after that time.
 # Exit: 0 no role waits; 1 at least one role still waits or its pane could not be read; 2 nothing to inspect (no
 #   $TEAM_DIR/active) or bad usage.
 set -uo pipefail

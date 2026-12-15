@@ -273,12 +273,28 @@ export PATH="$OLDPATH" NOTIFY_SINK="$TD/sink"
 v="$(notify_mute_stored_epoch 1790000000)" && [ "$v" = 1790000000 ] && ok "stored mute: epoch" || bad "stored mute epoch: '$v'"
 v="$(notify_mute_stored_epoch '2026-09-07 08:30 UTC')" && [ "$v" = "$(date -u -d '2026-09-07 08:30' +%s)" ] && ok "stored mute: dated time" || bad "stored mute dated: '$v'"
 v="$(notify_mute_stored_epoch 'Mon Sep 7 08:30:00 UTC 2026')" && [ "$v" = "$(date -u -d '2026-09-07 08:30' +%s)" ] && ok "stored mute: date(1) output" || bad "stored mute date output: '$v'"
-for r in '+2 hours' 'tomorrow' '23:59' 'next tuesdai' ''; do
+while IFS='|' read -r r e; do
+  v="$(notify_mute_stored_epoch "$r")"; [ "$v" = "$(date -u -d "$e" +%s)" ] && ok "stored mute: $r" || bad "stored mute '$r': '$v'"
+done <<'DATED'
+Tue Dec 15 06:13:39 PM CET 2026|2026-12-15 17:13:39
+Tue Dec 15 18:13:39 +04 2026|2026-12-15 14:13:39
+Tue Dec 15 18:13:39 -0330 2026|2026-12-15 21:43:39
+@1797354819|2026-12-15 17:13:39
+DATED
+for r in '+2 hours' 'tomorrow' '23:59' 'next tuesdai' '' '@' '@12 hours' 'Dec 15 +2 hours'; do
   notify_mute_stored_epoch "$r" >/dev/null && bad "stored mute: '$r' read as a mute" || ok "stored mute: '$r' is no mute"
 done
 reset; mkdir -p "$TD/health"
 echo '+2 hours' > "$TD/health/maintenance-until"
 notify_muted && bad "'+2 hours' in the file read as muted" || ok "'+2 hours' in the file: not muted"
+refused() { grep -cF 'MUTE-REFUSED' "$TD/log" 2>/dev/null || true; }
+notify_muted; (notify_muted); notify_operator action "watch stale" "watch-a" >/dev/null
+[ "$(refused)" = 1 ] && grep -qF 'MUTE-REFUSED not an epoch or a time with a full date, nothing is muted :: +2 hours' "$TD/log" \
+  && ok "the refused value is logged once over four checks" || bad "refused value logged $(refused) times"
+echo 'tomorrow' > "$TD/health/maintenance-until"; notify_muted; notify_muted
+[ "$(refused)" = 2 ] && ok "another refused value: one more line" || bad "second value: $(refused) lines"
+: > "$TD/health/maintenance-until"; notify_muted
+[ "$(refused)" = 2 ] && ok "an empty mute file is not logged" || bad "empty file: $(refused) lines"
 date -u -d "@$(( $(date +%s) + 3600 ))" '+%Y-%m-%d %H:%M UTC' > "$TD/health/maintenance-until"
 notify_muted && ok "a dated time an hour ahead: muted (control)" || bad "dated mute not read: $(cat "$TD/health/maintenance-until")"
 reset

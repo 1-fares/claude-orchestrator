@@ -140,9 +140,10 @@ def holding(u):
 
 
 # Tool calls that do not make a handoff note out of date: reads, and calls that only report or file what was done
-# (a status line, a bus message, the bus reader, a ledger edit). A role writes its note, then reports.
+# (a status line, a bus message, the bus reader, a ledger edit, a handoff note). A role writes its note, then reports.
 READ_ONLY_TOOLS = ("Read", "Grep", "Glob")
-RE_REPORT_CMD = re.compile(r"(status-line\.sh|bus-send\.py|bus-inbox\.py|(^|[/ ])send\.py)")
+RE_REPORT_CMD = re.compile(r"\s*((bash|python3)\s+)?([^\s=]*/)?(status-line\.sh|bus-send\.py|bus-inbox\.py|send\.py)(\s|$)")
+RE_QUOTED = re.compile(r"""'[^']*'|"(?:[^"\\$`]|\\.|\$(?![({]))*\"""", re.S)     # a quoted text that runs no command
 BUS_SKILLS = ("is", "inter-session")
 
 
@@ -150,16 +151,33 @@ def handoff_path(team_dir, unit):
     return os.path.join(team_dir, "handoff", unit + ".md")
 
 
-def _reports_only(name, inp):
-    """True for a tool call that does not count as work on a unit (see READ_ONLY_TOOLS and RE_REPORT_CMD)."""
+def _only_reports(cmd):
+    """True when every command of a shell text is a report (RE_REPORT_CMD), after a leading `cd` or none. A text with
+    anything left outside the quotes that could hide a command or write a file (a substitution, a subshell, a
+    here-document, a redirection, a comment, an escape) is not split, so it counts as work."""
+    bare = re.sub(r"\\\n|2>&1|[12&]?>\s?/dev/null", " ", RE_QUOTED.sub("_", cmd))
+    if re.search(r"""['"`\\<>()#]|\$(?!\w)|\$_""", bare):
+        return False
+    cmds = [c for c in re.split(r"[;|&\n]", bare) if c.strip()]
+    if len(cmds) > 1 and re.match(r"\s*cd\s", cmds[0]):
+        cmds = cmds[1:]
+    return bool(cmds) and all(RE_REPORT_CMD.match(c) for c in cmds)
+
+
+def _reports_only(name, inp, team_dir):
+    """True for a tool call that does not count as work on a unit (see READ_ONLY_TOOLS and _only_reports). A handoff
+    note is never work, not even on the other units it names: two notes that name each other could otherwise never
+    both be current."""
     if name in READ_ONLY_TOOLS:
         return True
     if name == "Bash":
-        return bool(RE_REPORT_CMD.search(str(inp.get("command") or "")))
+        return _only_reports(str(inp.get("command") or ""))
     if name == "Skill":
         return (inp.get("skill") or "") in BUS_SKILLS
     if name in ("Edit", "Write", "MultiEdit"):
-        return os.path.basename(str(inp.get("file_path") or "")) == "state.md"
+        path = str(inp.get("file_path") or "")
+        return os.path.basename(path) == "state.md" or \
+            os.path.realpath(path).startswith(os.path.join(os.path.realpath(team_dir), "handoff", ""))
     return False
 
 
@@ -178,7 +196,7 @@ def _text_of(v):
     return "\n".join(_text_of(x) for x in v) if isinstance(v, list) else ""
 
 
-def last_work_naming(jsonl, units, tail_bytes):
+def last_work_naming(jsonl, units, tail_bytes, team_dir):
     """{unit: epoch} of the newest main-thread tool call in the last tail_bytes of the transcript whose input names the
     unit (_unit_re), leaving out the calls _reports_only names and those that name the unit's own handoff note. Calls
     without a readable timestamp are not counted. None when the transcript cannot be read."""
@@ -206,7 +224,7 @@ def last_work_naming(jsonl, units, tail_bytes):
             if not isinstance(b, dict) or b.get("type") != "tool_use":
                 continue
             inp = b.get("input") or {}
-            if not isinstance(inp, dict) or _reports_only(b.get("name") or "", inp):
+            if not isinstance(inp, dict) or _reports_only(b.get("name") or "", inp, team_dir):
                 continue
             s = _text_of(inp)
             for u, rx in rxs.items():
@@ -247,7 +265,7 @@ def handoff_status(team_dir, units, jsonl, tail_bytes):
     """{unit: None when $TEAM_DIR/handoff/<unit>.md exists and was written no earlier than the role's last tool call
     naming the unit (last_work_naming), else why the note does not count}. A transcript that cannot be read leaves the
     age of every note unknown, so no note counts (an unknown state fails)."""
-    last = last_work_naming(jsonl, units, tail_bytes)
+    last = last_work_naming(jsonl, units, tail_bytes, team_dir)
     out = {}
     for u in units:
         try:

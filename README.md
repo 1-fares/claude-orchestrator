@@ -712,9 +712,10 @@ is left to Claude Code's own usage-limit wait. It must run with
 limit such a session shows a banner (`✻ Weekly limit reached · retrying in 3m 0s
 · attempt 1/300`) and retries by itself. The watchdog records the banner as
 `stalled-usage` with `"native": true` and logs and pages the limit as for the
-dialog, but while the account's limit stands (the newest refusal against the
-newest real call across `~/.claude/projects`, `bin/lib/usage-wall.sh`) it types
-nothing into a listed role: no Escape, no `try again`, no stuck nudge or
+dialog, but while the account's limit stands (the newest refusal across
+`~/.claude/projects` against the newest answered call that began after it,
+`bin/lib/usage-wall.sh`; for the limit of one model family only that family's
+calls count, and only its roles are held) it types nothing into a listed role: no Escape, no `try again`, no stuck nudge or
 escalation, no API-stall retry. A listed role that shows the old dialog, and
 every unlisted role, is handled as before. The shipped list is empty. The
 compaction watchdog types nothing (no `/context` probe, no `/compact`, no nudge)
@@ -729,7 +730,9 @@ releases the role: it types `try again` and presses the send-now chord the pane
 shows, which ends the wait. A limit that cleared at its reset is left to Claude
 Code for the same grace. A release is read back after `NATIVE_RELEASE_CHECK_SEC`
 (default 60s) and repeated once if the banner is still up; then the watchdog logs
-`GAVE UP`, tells the orchestrator once, and types nothing more. The chord sends
+`GAVE UP`, tells the orchestrator once, and types nothing more. A limit that
+stands after a release starts a new episode with its own two releases, the first
+at least `NATIVE_EPISODE_GAP_SEC` (default 1800s) after the last one typed. The chord sends
 whatever is in the input box, so a role whose box holds a draft gets no key, and
 the `GAVE UP` message says so. A listed role idle at its prompt, off the banner,
 is released `NATIVE_USAGE_FALLBACK_SEC` (default 900s) after the limit cleared.
@@ -814,7 +817,8 @@ path.
 A handoff note is `$TEAM_DIR/handoff/<unit>.md`, written by the role when it stops work on a
 unit it still holds (state, next step, what it waits for, worktree and branch). It is current
 while the role has made no later tool call that names the unit; reads, status lines, bus
-messages and ledger edits do not age it. Roles nearly always hold a unit that waits for a
+messages, ledger edits and other units' notes do not age it (a command line that also does something else does).
+Roles nearly always hold a unit that waits for a
 review, CI or an answer, so without the notes few dispatches would clear. When notes are
 missing, the bus line names the units and asks for them, and the next dispatch can clear. The
 unit being dispatched (`--unit`) needs no note until a tool call of the role names it.
@@ -894,7 +898,10 @@ escalated: the orchestrator auto-recovers via `/clear` + a rebrief from
 `state.md`; a worker gets a durable marker, an operator notice of class
 `action`, and a retire+respawn request posted into the orchestrator pane.
 Before the guard covered all windows, a default-model worker in that state was
-invisible to the daemon and stalled the run until a human noticed.
+invisible to the daemon and stalled the run until a human noticed. The guard
+clears a short draft from the input box and logs its text; a text taller than
+the box (top border `↑ N more`) is refused and logged instead, unless it is the
+end of a text the engine itself sent to that pane.
 
 A probe that parses empty for 3 consecutive cycles (`COMPACT_PROBE_FAIL_ALARM`)
 or fails the startup check makes the role probe-blind, so a Claude Code
