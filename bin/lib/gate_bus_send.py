@@ -335,3 +335,4 @@ if __name__ == "__main__":
     except Exception as e:  # noqa: BLE001 -- fail open: an accident guard must not stop the session; the hook logs it
         sys.stderr.write("%s: %s\n" % (type(e).__name__, e))
         sys.exit(3)
+# end of gate_bus_send.py

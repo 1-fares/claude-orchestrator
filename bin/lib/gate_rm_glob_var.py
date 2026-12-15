@@ -239,3 +239,4 @@ if hits:
     print(RULING.format(what=hits[0]), file=sys.stderr)
     sys.exit(2)
 sys.exit(0)
+# end of gate_rm_glob_var.py

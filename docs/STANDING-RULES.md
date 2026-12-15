@@ -32,7 +32,7 @@ start and after every compaction, and what a tool gate refuses. This mechanism, 
    writes the call log itself on return; the cap counts those `subagent-fable` lines only, so
    a line written by hand for the same call does not count twice. A gate whose check fails
    (a crash, a timeout, input it cannot read) refuses the call, except the `rm`, bus-send and
-   heavy-run gates, which allow a call their check crashed on and log the skip
+   heavy-run gates, which allow a call when their check crashed or its file is missing, and log the skip
    (`bin/lib/hook-py.sh`; `docs/ENFORCEMENT.md`).
 4. **Compaction focus.** `COMPACT_PRESERVE` (compaction watchdog) names the card and the
    unit sections so forced compactions carry them.

@@ -88,7 +88,11 @@ r="$(printf '{not json, send.py' | TEAM_ROLE=implementer1 bash "$G" 2>/dev/null;
 C=/tmp/gate-bus-send-test/c/bin; mkdir -p "$C/hooks" "$C/lib"; cp "$G" "$C/hooks/"; cp "$repo/bin/lib/hook-py.sh" "$C/lib/"
 copy() { printf '{"tool_name":"Bash","tool_input":{"command":"send.py"}}' | TEAM_ROLE=implementer1 GATE_PY_TIMEOUT=1 bash "$C/hooks/gate-bus-send.sh" >/dev/null 2>&1; }
 copy; [ $? = 0 ] && grep -q 'gate_bus_send.py is missing' "$SK" && ok "no lib: allowed and logged" || bad "no lib" "$(tail -1 "$SK")"
-printf 'import time\ntime.sleep(30)\n' > "$C/lib/gate_bus_send.py"
+: > "$C/lib/gate_bus_send.py"; : > "$SK"
+copy; [ $? = 0 ] && grep -q 'gate_bus_send.py is missing, empty or cut short' "$SK" && ok "an empty lib: allowed and logged" || bad "empty lib" "$(tail -1 "$SK")"
+head -n 60 "$repo/bin/lib/gate_bus_send.py" > "$C/lib/gate_bus_send.py"; : > "$SK"
+copy; [ $? = 0 ] && grep -q 'gate_bus_send.py is missing, empty or cut short' "$SK" && ok "a cut-short lib: allowed and logged" || bad "cut-short lib" "$(tail -1 "$SK")"
+printf 'import time\ntime.sleep(30)\n# end of gate_bus_send.py\n' > "$C/lib/gate_bus_send.py"
 copy; [ $? = 0 ] && grep -q 'timed out after 1 s' "$SK" && ok "a check past its ceiling: allowed and logged" || bad "timeout" "$(tail -1 "$SK")"
 
 echo "2b. the orchestrator dispatches only through bin/dispatch.sh"

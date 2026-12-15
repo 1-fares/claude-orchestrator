@@ -175,7 +175,14 @@ printf 'not json, rm' | bash "$G" >/dev/null 2>&1; [ $? = 0 ] && echo "  ok   ma
 grep -q 'rm gate: check no-wildcard-rm not applied (fail open): exit 3: JSONDecodeError' "$SK" && echo "  ok   logged with the reason" || { echo "  FAIL log: $(cat "$SK" 2>&1)"; fail=1; }
 mkdir -p /tmp/gate-rm-glob-var-test/c/bin/hooks /tmp/gate-rm-glob-var-test/c/bin/lib
 cp "$G" /tmp/gate-rm-glob-var-test/c/bin/hooks/; cp "$repo/bin/lib/hook-py.sh" /tmp/gate-rm-glob-var-test/c/bin/lib/
-printf 'raise RuntimeError("injected")\n' > /tmp/gate-rm-glob-var-test/c/bin/lib/gate_rm_glob_var.py
-printf '{"tool_name":"Bash","tool_input":{"command":"rm -f /tmp/*.x"}}' | bash /tmp/gate-rm-glob-var-test/c/bin/hooks/gate-rm-glob-var.sh >/dev/null 2>&1
+copy() { printf '{"tool_name":"Bash","tool_input":{"command":"%s"}}' "$1" | bash /tmp/gate-rm-glob-var-test/c/bin/hooks/gate-rm-glob-var.sh >/dev/null 2>&1; }
+L=/tmp/gate-rm-glob-var-test/c/bin/lib/gate_rm_glob_var.py
+for c in "no lib" "an empty lib" "a cut-short lib"; do
+  case "$c" in an*) : > "$L" ;; a*) head -n 60 "$repo/bin/lib/gate_rm_glob_var.py" > "$L" ;; esac
+  : > "$SK"; copy 'echo performance'
+  [ $? = 0 ] && grep -q '(fail open): gate_rm_glob_var.py is missing, empty or cut short' "$SK" && echo "  ok   $c: allowed and logged" || { echo "  FAIL $c: $(cat "$SK" 2>&1)"; fail=1; }
+done
+printf 'raise RuntimeError("injected")\n# end of gate_rm_glob_var.py\n' > "$L"
+copy 'rm -f /tmp/*.x'
 [ $? = 0 ] && grep -q 'exit 1: RuntimeError: injected' "$SK" && echo "  ok   a crash: allowed and logged" || { echo "  FAIL crash: $(cat "$SK" 2>&1)"; fail=1; }
 [ "$fail" = 0 ] && echo "gate-rm-glob-var.test: PASS" || { echo "gate-rm-glob-var.test: FAIL"; exit 1; }
