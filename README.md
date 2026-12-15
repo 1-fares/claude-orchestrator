@@ -560,7 +560,9 @@ prompt. That is safe only in a trusted local environment.
   command carries the start prompt and the role file, so the launcher passes
   `--expand-environment=no`. Claude Code sets `memory.max` only; the PreToolUse
   hook `bin/hooks/tool-cap-swap.sh` restores the swap bound if the cgroup is made
-  anew (wire it at user level, matcher `Bash`).
+  anew, and `bin/hooks/tool-cap-explain.sh` adds one line to the result of a
+  command during which the kernel stopped a process at the cap (wire both at user
+  level, matcher `Bash`; [`docs/STANDING-RULES.md`](./docs/STANDING-RULES.md)).
 - **Privacy scan.** This repository is public: `git diff --cached | bash
   bin/privacy-scan.sh` before a commit, and the `bin/hooks/pre-push` hook scans
   the content and the author and committer identity of every outgoing commit,

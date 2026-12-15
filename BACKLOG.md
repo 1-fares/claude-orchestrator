@@ -273,9 +273,6 @@ Not built when those were added (STATUS.md "Role launch and context"):
   (`bin/lib/boundary.sh`) it could clear and re-brief it instead, after it has been idle for a
   while, and drive the clear from the daemon rather than from the orchestrator's own
   `bin/dispatch.sh` call.
-- **Memory cap explain line.** A Bash result whose command the kernel killed at the role's cap
-  says nothing about the cap; a PostToolUse hook that compares the cap's `memory.events`
-  `oom_kill` before and after the command could add one line saying so.
 - **Bus follower.** Show a message from outside the team only as a pointer to its inbox line;
   a checker that reports a follower whose heartbeat (`status`: `hb_age`, `stall_age`) has
   stopped while lines wait.
