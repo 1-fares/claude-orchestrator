@@ -267,9 +267,9 @@ Detail for each entry: the README section named, a doc, or the script header.
   `docs/dreaming.md`. `bin/capability-probe.sh <probes.conf>` proves the team's
   privileged actions still work (`docs/CAPABILITY-PROBE.md`).
 - `bin/hooks/`: the standing-rules hook, tool gates (whole-file reads, `rm` with a
-  glob or variable, outbound messages, subagent calls), a Stop hook that keeps a
-  role's bus reader armed, and the git `pre-push` privacy scan
-  (`docs/ENFORCEMENT.md`).
+  glob or variable, outbound messages, subagent calls), Stop hooks that keep a
+  role's bus reader armed and the observer's findings decided, and the git
+  `pre-push` privacy scan (`docs/ENFORCEMENT.md`).
 - `bin/communicator.sh`: opens the `communicator` role, the operator liaison
   (README "The communicator role"). Non-code work: reference roles in `roles/`,
   `verify:` gates in `bin/gates/`, area specialists authored per goal from

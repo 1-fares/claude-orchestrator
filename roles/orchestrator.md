@@ -410,10 +410,16 @@ current phase needs.
 observer recommendation (accept, or decline with a reason, including any
 operator pin that settles it), append one line to
 `$TEAM_DIR/observer/dispositions.md`:
-`<date> | ACCEPTED|DECLINED | <recommendation> | <why>`. The observer ingests
-that file and stops re-raising settled recommendations; an undisposed decline
-costs you the same nudge every cycle until you record it. A DECLINED model
-change doubles as a model pin.
+`<pass> | ACCEPTED|DECLINED | <recommendation> | <why>`, where `<pass>` is the
+UTC stamp of the pass (`=== 2026-01-31T09:00:00Z ===` in `observer/history.md`).
+Do the same for every audit item the pass marks FAIL: ACCEPTED means you are
+having it fixed, DECLINED says why not. The observer ingests that file and stops
+re-raising settled recommendations; an undisposed decline costs you the same
+nudge every cycle until you record it. A DECLINED model change doubles as a
+model pin. Where the Stop hook `bin/hooks/stop-observer-disposition.sh` is
+installed, your turn does not end while the newest pass asks for a decision and
+no line names it; the hook prints the line to write. A line covers the same
+findings in later passes for four hours.
 
 **Suggest an intake poller when the goal needs the outside world.** If the work
 involves reacting to external traffic the team cannot see from inside the bus,

@@ -136,8 +136,9 @@ user scope under Claude Code's command memory cap (`bin/role-cap-exec.sh`,
 launch", "Clear at the next dispatch" and "Safety and unattended running".
 
 **Observer and capability probe.** `bin/observer.sh` (model-backed adviser and run
-audit, recommends only) and `bin/capability-probe.sh` (privileged-action check,
-[docs/CAPABILITY-PROBE.md](./docs/CAPABILITY-PROBE.md)).
+audit, recommends only; a Stop hook holds the orchestrator's turn end until the
+newest findings are decided) and `bin/capability-probe.sh` (privileged-action
+check, [docs/CAPABILITY-PROBE.md](./docs/CAPABILITY-PROBE.md)).
 
 **Nightly maintenance.** `bin/dreamer.sh` (quiescence-gated ledger consolidation)
 and `bin/night-janitor.sh` (deterministic expiry), both from cron
