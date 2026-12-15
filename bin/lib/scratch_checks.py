@@ -42,6 +42,15 @@ def mount_id(path):
         os.close(fd)
 
 
+def same_fs(a, b):
+    """True when the directories a and b are on one file system, also where it shows as several devices (btrfs
+    subvolumes). Raises OSError or LookupError when that cannot be told."""
+    if os.stat(a).st_dev == os.stat(b).st_dev:
+        return True
+    table = mount_table()
+    return table[mount_id(a)][0] == table[mount_id(b)][0]
+
+
 def mount_tables(procs):
     """This process's mount table, then one per other mount namespace that a process in procs lives in: a sandbox
     binds its directories in a namespace of its own, where this process's table does not show them."""
@@ -303,6 +312,25 @@ def container_reason(path, sources):
     real = os.path.realpath(path)
     bound = [m for m in sources if m == real or m.startswith(real + "/")]
     return f"a container bind-mounts {bound[0]!r}" if bound else None
+
+
+MARK = ".tmp-scratch-mover"
+_MARK_TEXT = b"tmp-scratch-mover: "
+
+
+def mark(directory, text):
+    """Leave the file that says this directory was archived by the mover; is_marked() asks for it."""
+    fd = os.open(os.path.join(directory, MARK), os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+    with open(fd, "wb") as f:
+        f.write(_MARK_TEXT + text.encode("utf-8", "backslashreplace") + b"\n")
+
+
+def is_marked(directory):
+    try:
+        with open(os.open(os.path.join(directory, MARK), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as f:
+            return f.read(len(_MARK_TEXT)) == _MARK_TEXT
+    except OSError:
+        return False
 
 
 _STATX_BTIME = 0x800          # include/uapi/linux/stat.h

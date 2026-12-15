@@ -4,14 +4,16 @@
 Why: moving scratch aside is not freeing it. bin/tmp-scratch-mover.py moves /tmp load into the archive and never
 deletes, and roles set large scratch aside by hand; both grow until the disk fills unless somebody is asked about them.
 
-ROOTS. The archive is --archive, else TMP_ARCHIVE_DIR, else <run dir>/tmp-archive; the aside dir is --aside, else
-TMP_ASIDE_DIR, else <run dir>/tmp-aside (config/tmp-scratch.conf, deployment copy first; see
+ROOTS. The archive is --archive, else TMP_ARCHIVE_DIR, else ~/.local/state/claude-orchestrator/tmp-archive; the aside
+dir is --aside, else TMP_ASIDE_DIR, else <run dir>/tmp-aside (config/tmp-scratch.conf, deployment copy first; see
 bin/lib/tmp_scratch_conf.py). The run dir is --team-dir, else $TEAM_DIR. Everything directly under the aside dir is an
 entry, so the script refuses (rc 2) roots where that would reach other things: one root inside the other or the same,
 or a root that is or holds the run dir, this clone or the home directory.
 
 ENTRIES (the only paths this script ever lists, claims or removes):
-  - <archive>/<YYYY-MM-DD>/<X>/<entry>  aged from <YYYY-MM-DD> (the day it was archived);
+  - <archive>/<YYYY-MM-DD>/<X>/<entry>  when the mover archived it, which the file .tmp-scratch-mover in it says; aged
+    from <YYYY-MM-DD> (the day it was archived). Any other directory of that shape, as a backup or a log tree may
+    have, is not touched; the report counts them;
   - <aside>/<role>/<entry> when <role> is a team role, else <aside>/<entry>; aged from the NEWEST mtime of anything
     inside it (an entry still being written to is young).
   An entry older than ASIDE_RETENTION_DAYS (7) is a candidate. The owner is <X> or <role> when it is a team role (a
@@ -184,8 +186,9 @@ def human(n):
     return str(n)
 
 
-def entries(archive, aside):
-    """{path: (root, owner, kind, date or None)} for every entry, old or young. kind is 'archive' or 'aside'."""
+def entries(archive, aside, unmarked=None):
+    """{path: (root, owner, kind, date or None)} for every entry, old or young. kind is 'archive' or 'aside'. Archive
+    directories that the mover did not make are appended to the list `unmarked`."""
     out = {}
     if is_real_dir(archive):
         for d in sorted(os.listdir(archive)):
@@ -204,8 +207,10 @@ def entries(archive, aside):
                 owner = x if is_role(x) else "orchestrator"
                 for e in sorted(os.listdir(xp)):
                     ep = os.path.join(xp, e)
-                    if is_real_dir(ep):
+                    if is_real_dir(ep) and checks.is_marked(ep):
                         out[ep] = (archive, owner, "archive", day)
+                    elif is_real_dir(ep) and unmarked is not None:
+                        unmarked.append(ep)
     if is_real_dir(aside):
         for x in sorted(os.listdir(aside)):
             xp = os.path.join(aside, x)
@@ -223,17 +228,12 @@ def entries(archive, aside):
 
 def root_conflict(archive, aside, team_dir):
     """Why these two roots may not be used (see ROOTS in the module doc), or None. Compared by real path."""
-    real = {"the archive": os.path.realpath(archive), "the aside dir": os.path.realpath(aside)}
-
-    def holds(a, b):
-        return a == b or b.startswith(a.rstrip("/") + "/")
-    ar, sd = real["the archive"], real["the aside dir"]
-    if holds(ar, sd) or holds(sd, ar):
-        return "the archive %s and the aside dir %s overlap" % (q(ar), q(sd))
-    for what, r in real.items():
-        for other, p in (("the run dir", team_dir), ("this clone", REPO), ("the home directory", os.path.expanduser("~"))):
-            if holds(r, os.path.realpath(p)):
-                return "%s %s is or holds %s" % (what, q(r), other)
+    if conf.holds(archive, aside) or conf.holds(aside, archive):
+        return "the archive %s and the aside dir %s overlap" % (q(os.path.realpath(archive)), q(os.path.realpath(aside)))
+    for what, r in (("the archive", archive), ("the aside dir", aside)):
+        other = conf.misplaced(r, REPO, team_dir)
+        if other:
+            return "%s %s is or holds %s" % (what, q(os.path.realpath(r)), other)
     return None
 
 
@@ -353,7 +353,7 @@ def main(argv):
     ap.add_argument("--ask", action="store_true", help="ask each owner once about new candidates")
     ap.add_argument("--delete", action="store_true", help="remove due, unclaimed candidates (default: WOULD DELETE only)")
     ap.add_argument("--team-dir", default=os.environ.get("TEAM_DIR", ""))
-    ap.add_argument("--archive", default=None, help="default TMP_ARCHIVE_DIR, else <run dir>/tmp-archive")
+    ap.add_argument("--archive", default=None, help="default TMP_ARCHIVE_DIR, else ~/.local/state/claude-orchestrator/tmp-archive")
     ap.add_argument("--aside", default=None, help="default TMP_ASIDE_DIR, else <run dir>/tmp-aside")
     a = ap.parse_args(argv)
     if not a.team_dir or not os.path.isdir(a.team_dir):
@@ -366,7 +366,7 @@ def main(argv):
     if bad_setting:
         print("aside-retention: %s; refused, nothing done" % bad_setting, file=sys.stderr)
         return 2
-    archive = os.path.abspath(a.archive or SETTINGS["TMP_ARCHIVE_DIR"] or os.path.join(a.team_dir, "tmp-archive"))
+    archive = os.path.abspath(a.archive or conf.archive_dir(SETTINGS))
     aside = os.path.abspath(a.aside or SETTINGS["TMP_ASIDE_DIR"] or os.path.join(a.team_dir, "tmp-aside"))
     conflict = root_conflict(archive, aside, a.team_dir)
     if conflict:
@@ -411,13 +411,16 @@ def main(argv):
         if a.ask and not send("orchestrator", "status: [aside-retention %s] %s." % (stamp, msg)):
             log("ASK FAILED orchestrator: state file note")
         return 0
-    ents = entries(archive, aside)
+    unmarked = []
+    ents = entries(archive, aside, unmarked)
 
     if a.cmd == "keep":
         p = os.path.abspath(a.path or "")
         if p not in ents:
             print("aside-retention: %s is not an entry of <archive>/<date>/<owner>/ or <aside>/; a claim on it would "
-                  "protect nothing. Name the entry dir itself." % q(p), file=sys.stderr)
+                  "protect nothing. Name the entry dir itself.%s" % (q(p), (
+                      " It holds no %s file, so nothing here ever removes it." % checks.MARK) if p in unmarked else ""),
+                  file=sys.stderr)
             return 2
         rec = st["paths"].setdefault(p, {})
         rec["claimed_at"] = stamp
@@ -430,6 +433,9 @@ def main(argv):
                   % (r, os.path.realpath(r)) for r in roots if os.path.realpath(r) != r]
     root_notes += ["%s is a symlink (to %s): nothing there is listed or removed" % (r, os.path.realpath(r))
                    for r in (archive, aside) if os.path.islink(r)]
+    if unmarked:
+        root_notes.append("%d directories under %s have the shape of an entry but hold no %s file of the mover's: never "
+                          "listed, asked about or removed (the first: %s)" % (len(unmarked), archive, checks.MARK, q(unmarked[0])))
     for p in bad:
         log("BAD RECORD %s: not an object; reset (asked again when due)" % q(p))
 

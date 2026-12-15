@@ -86,6 +86,25 @@ def load(repo, environ=None):
     return out
 
 
+def archive_dir(settings):
+    """TMP_ARCHIVE_DIR, else one directory per user outside every run dir: bin/reset.sh removes a run dir with all in it."""
+    return settings["TMP_ARCHIVE_DIR"] or os.path.expanduser("~/.local/state/claude-orchestrator/tmp-archive")
+
+
+def holds(a, b):
+    """True when directory a is or contains b, by real path."""
+    a, b = os.path.realpath(a), os.path.realpath(b)
+    return a == b or b.startswith(a.rstrip("/") + "/")
+
+
+def misplaced(directory, repo, team_dir):
+    """What the archive or the aside dir may not be or contain, and `directory` does; None when it is fine."""
+    for what, p in (("the run dir", team_dir), ("this clone", repo), ("the home directory", os.path.expanduser("~"))):
+        if p and holds(directory, p):
+            return what
+    return None
+
+
 def problem(settings):
     """Why these settings cannot be used, naming the first bad one, or None."""
     if settings["_problem"]:

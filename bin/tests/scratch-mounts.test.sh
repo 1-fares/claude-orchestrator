@@ -68,7 +68,7 @@ mover() { run "$1" "$M" --root "$R" --projects "$W/projects" --sessions "$W/sess
 sleep 1.5
 [ "$(stat -c %d "$W/v1/vol")" != "$(stat -c %d "$R")" ] && ! grep -qa shown-ns "/proc/$nspid/cmdline" "/proc/$nspid/environ" && [ "$(cat "/proc/$nspid/root$W/v1/showns/f")" = "data shown-ns" ] \
   && ok "precondition: the mounts are up, the sandbox names its source nowhere" || no "precondition" "$(cat /proc/self/mountinfo)"
-out="$(mover 'm.checks.mount_table = unreadable' --apply)"
+out="$(mover 'm.checks.mount_tables = unreadable' --apply)"
 [ "$(ls -A "$A" | grep -c '^20')" = 0 ] && [ -f "$R/$PJ/plain-4f1c/sp/data/f" ] && grep -q "SKIP '$PJ/plain-4f1c': the mounts cannot be read (PermissionError" <<<"$out" \
   && ok "a mount table that cannot be read: nothing moves" || no "unreadable mounts" "$out"
 out="$(mover '' --apply)"; rc=$?
@@ -97,7 +97,7 @@ printf 'import sys\n' > "$W/bus.py"
 ret() { local now="$1" code="$2"; shift 2; AR_NOW="$(date -u -d "+$now days" +%Y-%m-%dT%H:%M:%S)" AR_BUS_SEND="$W/bus.py" run "$code" "$P" --team-dir "$W/team" --archive "$X" --aside "$W/aside" "$@" 2>&1; }
 out="$(ret 30 '' --ask)"
 grep -q ' 5 asked now' <<<"$out" && ok "precondition: all five were asked about" || no "precondition ask" "$out"
-out="$(ret 40 'm.checks.mount_table = unreadable' --delete)"
+out="$(ret 40 'm.checks.mount_tables = unreadable' --delete)"
 [ -f "$D/plain-4f1c/sp/data/f" ] && grep -q "SKIP $D/plain-4f1c: the mounts cannot be read" <<<"$out" && ok "a mount table that cannot be read: nothing is removed" || no "unreadable mounts" "$out"
 out="$(ret 40 '' --delete)"; rc=$?
 intact "$D" "$W/v2" && ok "every mounted file is still there, in the mount and at its source" || no "mounted files lost" "$out"

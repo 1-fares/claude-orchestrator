@@ -7,9 +7,14 @@ sessions that ended days ago fills it until writes fail (EDQUOT or ENOSPC) for e
 filesystem still has room. bin/disk-tmp-watchdog.sh reports the band; this script frees it.
 
 SETTINGS. config/tmp-scratch.conf (deployment copy first; see bin/lib/tmp_scratch_conf.py): TMP_SCRATCH_ROOT (default
-/tmp/claude-<uid>, the uid from id -u), TMP_ARCHIVE_DIR (default $TEAM_DIR/tmp-archive), TMP_MOVER_PROJECTS_DIR and
-TMP_MOVER_SESSIONS_DIR (default ~/.claude/projects and ~/.claude/sessions), TMP_MOVER_NOTES, TMP_MOVER_MIN_AGE_H (24),
-TMP_MOVER_MAX_ARCHIVE_PCT (84), TMP_SCRATCH_UNREADABLE_OK. The options below override them.
+/tmp/claude-<uid>, the uid from id -u), TMP_ARCHIVE_DIR (default
+~/.local/state/claude-orchestrator/tmp-archive), TMP_MOVER_PROJECTS_DIR and TMP_MOVER_SESSIONS_DIR (default
+~/.claude/projects and ~/.claude/sessions), TMP_MOVER_NOTES, TMP_MOVER_MIN_AGE_H (24), TMP_MOVER_MAX_ARCHIVE_PCT (84),
+TMP_SCRATCH_UNREADABLE_OK. The options below override them.
+
+The run is refused (rc 2) when the root and the archive are on one file system: a move would free nothing there, and
+only take the scratch away from where its owner looks for it. It is refused too when one contains the other, or the
+archive is or contains the home directory, this clone or the run dir.
 
 WHAT. Two layouts are handled, each exactly two levels under the root, neither level a symlink:
   <root>/<project>/<session>/   a session's scratch; <project> has a directory of that name under <projects>;
@@ -54,7 +59,8 @@ its path during the copy, the holders are checked again on that name, and `mv -T
 (renameat2 RENAME_NOREPLACE). Both paths are built from the literal listed names; the source is checked by realpath to
 sit directly under the root, the destination parent to be a real archive dir, the destination not to exist. A failed
 or interrupted move is put back under its own name, recorded in <archive>/.tmp-scratch-mover.failed and never retried
-by itself (the partial copy stays for the owner). Pruning the archive is bin/aside-retention.py's job, not this one's.
+by itself (the partial copy stays for the owner). An archived directory gets one file more, .tmp-scratch-mover, with the
+time and the place it came from; the retention touches nothing in the archive without it. Pruning the archive is bin/aside-retention.py's job, not this one's.
 
 LOG. One line per move and per skip (with the referencing pid and what it matched) to --log and to stdout.
 
@@ -494,7 +500,7 @@ def main(argv):
     ap.add_argument("--apply", action="store_true", help="move (default: dry run)")
     ap.add_argument("--root", default=None, help="default TMP_SCRATCH_ROOT, else /tmp/claude-<uid>")
     ap.add_argument("--projects", default=settings["TMP_MOVER_PROJECTS_DIR"] or os.path.join(home_claude, "projects"))
-    ap.add_argument("--archive", default=None, help="default TMP_ARCHIVE_DIR, else $TEAM_DIR/tmp-archive")
+    ap.add_argument("--archive", default=None, help="default TMP_ARCHIVE_DIR, else ~/.local/state/claude-orchestrator/tmp-archive")
     ap.add_argument("--sessions", default=settings["TMP_MOVER_SESSIONS_DIR"] or os.path.join(home_claude, "sessions"),
                     help="Claude Code <pid>.json session records")
     ap.add_argument("--log", default=None, help="default <archive>/tmp-scratch-mover.log")
@@ -526,20 +532,29 @@ def main(argv):
     if a.root != prod_root and os.environ.get("TSM_TEST_ROOT") != "1":
         print(f"tmp-scratch-mover: --root other than {prod_root} needs TSM_TEST_ROOT=1 (tests only)", file=sys.stderr)
         return 2
-    if a.archive is None:
-        a.archive = settings["TMP_ARCHIVE_DIR"] or (
-            os.path.join(os.environ["TEAM_DIR"], "tmp-archive") if os.environ.get("TEAM_DIR") else "")
-    if not a.archive:
-        print("tmp-scratch-mover: no archive (--archive, TMP_ARCHIVE_DIR in %s, or TEAM_DIR)" % settings["_file"],
-              file=sys.stderr)
-        return 2
     root = os.path.realpath(a.root)
-    archive = os.path.realpath(a.archive)
+    archive = os.path.realpath(a.archive or conf.archive_dir(settings))
     if not os.path.isdir(root) or os.path.islink(a.root.rstrip("/") or "/"):
         print(f"tmp-scratch-mover: root {a.root!r} is not a real directory", file=sys.stderr)
         return 2
-    if root == "/" or archive == root or archive.startswith(root + "/") or root.startswith(archive + "/"):
+    if conf.holds(root, archive) or conf.holds(archive, root):
         print(f"tmp-scratch-mover: root {root!r} and archive {archive!r} overlap", file=sys.stderr)
+        return 2
+    holds = conf.misplaced(archive, REPO, os.environ.get("TEAM_DIR"))
+    if holds:
+        print(f"tmp-scratch-mover: the archive {archive!r} is or holds {holds}; refused", file=sys.stderr)
+        return 2
+    there = archive   # the archive, or the directory that it will be made in
+    while not os.path.isdir(there):
+        there = os.path.dirname(there)
+    try:
+        same = checks.same_fs(root, there)
+    except (OSError, ValueError, LookupError) as e:
+        print(f"tmp-scratch-mover: cannot tell the file systems of {root!r} and {archive!r} apart ({e}); refused", file=sys.stderr)
+        return 2
+    if same:
+        print(f"tmp-scratch-mover: root {root!r} and archive {archive!r} are on one file system, so a move frees nothing; "
+              "refused (set TMP_ARCHIVE_DIR to a directory on another one)", file=sys.stderr)
         return 2
     try:
         os.makedirs(archive, exist_ok=True)
@@ -869,6 +884,10 @@ def main(argv):
                     continue
                 moved += 1
                 moved_bytes += nbytes
+                try:
+                    checks.mark(dst, f"moved {now_z()} from {src}")
+                except OSError as e:
+                    log(f"WARN {label!r}: cannot write {checks.MARK} in {dst!r} ({e.strerror}); the retention will never touch it")
                 log(f"MOVED {label!r} ({human(nbytes)}) -> {dst!r}" + owner_tag(session)
                     + (f" modes-opened={len(changed)}" if changed else ""))
             except Exception as e:  # one bad entry never stops the rest

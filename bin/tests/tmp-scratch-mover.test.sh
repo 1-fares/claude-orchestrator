@@ -119,23 +119,21 @@ d="$(load 'print(m.default_root(m.conf.load(m.REPO)))')"
 # The settings runs act on a root of their own with one dead session (each run asks lsof once per session it would move).
 R0="$W/root0"; P0="$W/projects0"; D0="$PJ/dead-0"
 mkdir -p "$R0/$D0/scratchpad" "$P0/$PJ"; echo x > "$R0/$D0/scratchpad/f.txt"; : > "$P0/$D0.jsonl"; old "$P0/$D0.jsonl"
-out="$(TSM_TEST_ROOT=1 python3 -I "$M" --root "$R0" --projects "$P0" --sessions "$S" 2>&1)"; rc=$?
-[ "$rc" = 2 ] && grep -q 'no archive (--archive, TMP_ARCHIVE_DIR in .*, or TEAM_DIR)' <<<"$out" \
-  && ok "without --archive, TMP_ARCHIVE_DIR and TEAM_DIR the run is refused (rc 2)" || no "no archive" "rc=$rc $out"
-mkdir -p "$W/team0"
+mkdir -p "$W/team0" "$A/home"
 settle
-out="$(TEAM_DIR="$W/team0" TSM_TEST_ROOT=1 python3 -I "$M" --root "$R0" --projects "$P0" --sessions "$S" --min-age-h "$AGE" 2>&1)"; rc=$?
-[ "$rc" = 0 ] && grep -q "archive=$W/team0/tmp-archive/$day " <<<"$out" && grep -q "WOULD MOVE '$D0'" <<<"$out" && ok "the default archive is \$TEAM_DIR/tmp-archive" || no "default archive" "rc=$rc $(head -1 <<<"$out")"
+out="$(TEAM_DIR="$W/team0" HOME="$A/home" TSM_TEST_ROOT=1 python3 -I "$M" --root "$R0" --projects "$P0" --sessions "$S" --min-age-h "$AGE" 2>&1)"; rc=$?
+[ "$rc" = 0 ] && grep -q "archive=$A/home/.local/state/claude-orchestrator/tmp-archive/$day " <<<"$out" && grep -q "WOULD MOVE '$D0'" <<<"$out" \
+  && ok "the default archive is in the home directory, not in the run dir, which reset.sh removes" || no "default archive" "rc=$rc $(head -1 <<<"$out")"
 cat > "$W/site.conf" <<CONF
 # a deployment's copy
 TMP_SCRATCH_ROOT=$R0
-TMP_ARCHIVE_DIR=$W/conf-archive
+TMP_ARCHIVE_DIR=$A/conf-archive
 TMP_MOVER_PROJECTS_DIR=$P0
 TMP_MOVER_SESSIONS_DIR=$S
 TMP_MOVER_MIN_AGE_H=100
 CONF
 out="$(TMP_SCRATCH_CONF="$W/site.conf" python3 -I "$M" 2>&1)"; rc=$?
-[ "$rc" = 0 ] && grep -q "start dry-run root=$R0 archive=$W/conf-archive/$day min-age=100h" <<<"$out" && grep -q "SKIP '$D0': transcript 72.0h old" <<<"$out" \
+[ "$rc" = 0 ] && grep -q "start dry-run root=$R0 archive=$A/conf-archive/$day min-age=100h" <<<"$out" && grep -q "SKIP '$D0': transcript 72.0h old" <<<"$out" \
   && ok "root, archive, transcripts, session records and age come from the config file; its root needs no test flag" || no "config file" "rc=$rc $(head -2 <<<"$out")"
 out="$(TMP_SCRATCH_CONF="$W/site.conf" TMP_MOVER_MIN_AGE_H=08 TMP_MOVER_MAX_ARCHIVE_PCT=49.5 load 'm.fs_used_pct_after = lambda path, extra: 50.0
 m.newest_write_age_h = lambda *a, **k: 100.0
@@ -166,8 +164,19 @@ s = c.load(r, {"DEPLOY_DIR": "site"})
 out += [s["TMP_MOVER_MIN_AGE_H"], s["TMP_MOVER_NOTES"] == os.path.expanduser("~") + "/a:/b"]
 print(*out)' "$W/clone")"
 [ "$d" = "3 4 5 True" ] && ok "the config file: config/, else local/ when readable, else \$DEPLOY_DIR/; ~/ is the home directory in each notes entry" || no "config lookup" "$d"
-[ -z "$(ls -A "$W/conf-archive" 2>/dev/null | grep -v '^tmp-scratch-mover\.log$')" ] && [ -d "$R0/$D0" ] \
-  && ok "none of these runs moved anything" || no "a settings run moved something" "$(ls -A "$W/conf-archive")"
+refused "root and archive on one file system" 'are on one file system, so a move frees nothing' TMP_ARCHIVE_DIR="$W/same/archive" --
+[ ! -e "$W/same" ] && ok "... before the archive is made" || no "archive made" "$(ls "$W/same")"
+refused "the archive in /" 'overlap' TMP_ARCHIVE_DIR=/ --
+refused "the home directory as the archive" 'is or holds the home directory' TMP_ARCHIVE_DIR="$A/home" HOME="$A/home" --
+refused "an archive that holds the run dir" 'is or holds the run dir' TMP_ARCHIVE_DIR="$A/runs" TEAM_DIR="$A/runs/team" --
+d="$(load 'st = os.stat; same = {"/a": 1, "/b": 2, "/c": 3}   # two btrfs subvolumes: two device numbers, one file system
+m.checks.os.stat = lambda p: type("S", (), {"st_dev": same[p]})
+m.checks.mount_id = lambda p: same[p]
+m.checks.mount_table = lambda: {1: (b"0:30", b"/@", b"/a", b""), 2: (b"0:30", b"/@home", b"/b", b""), 3: (b"0:31", b"/", b"/c", b"")}
+print(m.checks.same_fs("/a", "/b"), m.checks.same_fs("/a", "/c"))')"
+[ "$d" = "True False" ] && ok "one file system under two device numbers is recognised" || no "same_fs" "$d"
+[ -z "$(ls -A "$A/conf-archive" 2>/dev/null | grep -v '^tmp-scratch-mover\.log$')" ] && [ -d "$R0/$D0" ] \
+  && ok "none of these runs moved anything" || no "a settings run moved something" "$(ls -A "$A/conf-archive")"
 
 echo "== 1. the archive file system limit, and an interrupted move"
 IN=c0ffee00-intr-4000-8000-0000000000aa
@@ -190,6 +199,8 @@ out="$(run --apply)"; rc=$?
 moved() { [ ! -e "$R/$PJ/$1" ] && [ -f "$A/$day/$PJ/$1/scratchpad/f.txt" ]; }
 kept()  { [ -f "$R/$PJ/$1/scratchpad/f.txt" ] && [ ! -e "$A/$day/$PJ/$1" ]; }
 moved dead-1 && grep -q 'data dead-1' "$A/$day/$PJ/dead-1/scratchpad/f.txt" && ok "POSITIVE CONTROL: dead-1 moved with its content" || no "dead-1 not moved" "$(grep dead-1 <<<"$out")"
+grep -q "^tmp-scratch-mover: moved ....-..-..T..:..:..Z from $R/$PJ/dead-1\$" "$A/$day/$PJ/dead-1/.tmp-scratch-mover" && [ "$(load 'print(m.checks.is_marked(sys.argv[2]), m.checks.is_marked(sys.argv[3]))' "$A/$day/$PJ/dead-1" "$A/$day/$PJ/dest-exists")" = "True False" ] \
+  && ok "what it archived holds a file that says so, for the retention; what was there before does not" || no "mark" "$(ls -A "$A/$day/$PJ/dead-1")"
 for s in live-cmd live-env live-cwd live-fd live-rec; do
   kept "$s" && grep -q "SKIP '$PJ/$s'" <<<"$out" && ok "$s skipped and left in place" || no "$s" "$(grep "$s" <<<"$out")"
 done
@@ -223,7 +234,7 @@ kept dead-2 && grep -q "REFUSED, unreadable session record $S/$p_rec.json" <<<"$
 record "$S" "$p_rec" live-rec
 ( exec 9>>"$R/.tmp-scratch-mover.lock"; flock -n 9 && run --apply > "$W/second.out" 2>&1 )
 grep -q "another run holds the lock" "$W/second.out" && kept dead-2 && ok "a second run on the same root does nothing" || no "lock" "$(cat "$W/second.out")"
-( exec 9>>"$R/.tmp-scratch-mover.lock"; flock -n 9 && run --apply --archive "$W/other-archive" > "$W/third.out" 2>&1 )
+( exec 9>>"$R/.tmp-scratch-mover.lock"; flock -n 9 && run --apply --archive "$A/other-archive" > "$W/third.out" 2>&1 )
 grep -q "another run holds the lock" "$W/third.out" && kept dead-2 && ok "... even when it names another archive (the lock is under the root)" || no "lock other archive" "$(cat "$W/third.out")"
 
 echo "== 4. a writer creating files while the session is being moved loses none"
@@ -301,7 +312,7 @@ print(m.checks.resolved_paths(blob, b"/", "cmdline")[1], m.checks.resolved_paths
   && ok "the cap on resolved candidates is reported, and the start line names the process" || no "cap" "$cap"
 
 echo "== 7. names that are not UTF-8, and one entry that raises, never end the run"
-R4="$W/root4"; P4="$W/projects4"; A4="$W/archive4"; mkdir -p "$P4/$PJ" "$A4"
+R4="$W/root4"; P4="$W/projects4"; A4="$A/archive4"; mkdir -p "$P4/$PJ" "$A4"
 bA=$'aaaa0000-b\xff\xfe-4000-8000-0000000000d1'      # the session name itself is not UTF-8: must move
 sU=aaaa0001-unrd-4000-8000-0000000000d2             # holds an unreadable file with a non-UTF-8 name: a skip naming it
 bF=$'aaaa0002-f\xfa\xfb-4000-8000-0000000000d3'      # a non-UTF-8 name in the failed list: a skip, not retried
@@ -327,7 +338,7 @@ grep -q 'aaaa0000-b\\udcff' "$W/m4.log" && ok "the log file has the escaped line
 # inject <root> <projects> <archive> <code> [option...]: the real main() with one function of the mover replaced by <code>.
 inject() { local r="$1" p="$2" a="$3" code="$4"; shift 4; TSM_TEST_ROOT=1 load "$code
 sys.exit(m.main(sys.argv[2:]))" --root "$r" --projects "$p" --sessions "$S" --archive "$a" --notes "$N" --log "$W/inject.log" --min-age-h "$AGE" "$@"; }
-R5="$W/root5"; P5="$W/projects5"; A5="$W/archive5"; mkdir -p "$P5/$PJ" "$A5"
+R5="$W/root5"; P5="$W/projects5"; A5="$A/archive5"; mkdir -p "$P5/$PJ" "$A5"
 b1=bbbb0001-boom-4000-8000-0000000000e1; b2=bbbb0002-next-4000-8000-0000000000e2
 for s in "$b1" "$b2"; do mkdir -p "$R5/$PJ/$s/scratchpad"; echo data > "$R5/$PJ/$s/scratchpad/f.txt"; : > "$P5/$PJ/$s.jsonl"; old "$P5/$PJ/$s.jsonl"; done; settle
 out="$(inject "$R5" "$P5" "$A5" 'real = m.transcript_age_h
@@ -348,7 +359,7 @@ m.not_copyable = gone' --apply)"; rc=$?
   && ok "an archive that disappears during the run is not created again: FAIL, the session stays" || no "archive gone" "rc=$rc $out"
 
 echo "== 8. a dry run writes nothing under the root; empty sessions; trees past PATH_MAX"
-R6="$W/root6"; P6="$W/projects6"; A6="$W/archive6"; mkdir -p "$P6/$PJ" "$A6"
+R6="$W/root6"; P6="$W/projects6"; A6="$A/archive6"; mkdir -p "$P6/$PJ" "$A6"
 e0=cccc0001-empt-4000-8000-0000000000f1; z0=cccc0002-zero-4000-8000-0000000000f2
 dp=cccc0003-deep-4000-8000-0000000000f3; lt=cccc0004-late-4000-8000-0000000000f4
 for s in "$e0" "$z0" "$dp" "$lt"; do mkdir -p "$R6/$PJ/$s/scratchpad"; : > "$P6/$PJ/$s.jsonl"; old "$P6/$PJ/$s.jsonl"; done

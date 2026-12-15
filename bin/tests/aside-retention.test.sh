@@ -40,8 +40,11 @@ PY
 printf 'import sys\nsys.exit(1)\n' > "$W/failbus.py"
 # fixture <name>: a fresh pair of roots and a run dir; sets A, S, T, R (report), STATE.
 fixture() { A="$W/$1/tmp-archive"; S="$W/$1/tmp-aside"; T="$W/$1/team"; mkdir -p "$T" "$S" "$A"; R="$T/reports/aside-retention.md"; STATE="$T/health/aside-retention-state.json"; }
+# marked: what the mover does to a directory it archives; every archived fixture gets it but those under unmarked/.
+marked() { [ -d "$A" ] || return 0; find "$A" -mindepth 3 -maxdepth 3 -type d ! -path '*/unmarked/*' ! -exec test -e {}/.tmp-scratch-mover \; \
+  -exec sh -c 'echo "tmp-scratch-mover: moved by this test" > "$1/.tmp-scratch-mover"' _ {} \; ; }
 run() { # run <AR_NOW> [args...]: sets out, rc
-  local t="$1"; shift
+  local t="$1"; shift; marked
   out="$(env AR_TEST_SEAMS=1 AR_NOW="$t" AR_BUS_SEND="${BUS:-$W/fakebus.py}" python3 -I "$P" --team-dir "$T" --archive "$A" --aside "$S" "$@" 2>&1)"; rc=$?
 }
 rec() { python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["paths"].get(sys.argv[2],{}).get(sys.argv[3]) or "-")' "$STATE" "$1" "$2"; }
@@ -69,6 +72,12 @@ listed "$D/$PK/sess1" orchestrator 19d && ok "a project key is no role: the orch
 listed "$S/tester2/oldaside" tester2 20d && listed "$S/random-old" orchestrator 20d && ok "the aside dir: <role>/<entry> for the role (tester2 is a tester), any other dir for the orchestrator" || no "aside" "$(cat "$R")"
 ! grep -qE 'young|tester2/fresh' "$R" && ok "younger than 7 days: not listed" || no "young" "$(cat "$R")"
 ! grep -qE 'implementer/link-out|/reviewer/|plain-file|not-a-date' "$R" && ok "symlinks, plain files and other dirs are never entries" || no "non-entries" "$(cat "$R")"
+mkdir -p "$D/unmarked/backup" "$D/unmarked/faked"; echo "not the mover's" > "$D/unmarked/faked/.tmp-scratch-mover"; rep0="$(grep -c '^- ' "$R")"
+run 2026-12-20T06:00:00
+[ "$(grep -c '^- ' "$R")" = "$rep0" ] && grep -qF "NOTE: 2 directories under $A have the shape of an entry but hold no .tmp-scratch-mover file" "$R" \
+  && ok "a directory that the mover did not archive is no entry, whatever its place: only counted" || no "unmarked" "$(cat "$R")"
+run 2026-12-20T06:00:00 keep "$D/unmarked/backup"
+[ "$rc" = 2 ] && grep -q 'holds no .tmp-scratch-mover file, so nothing here ever removes it' <<<"$out" && ok "... and keep says that it needs no claim" || no "keep unmarked" "rc=$rc $out"
 [ ! -s "$buslog" ] && ok "without --ask nothing is sent" || no "list run sent" "$(cat "$buslog")"
 grep -q 'claim .keep file' <<<"$(grep -F "$D/implementer/claimed |" "$R")" && ok "a .keep is a claim" || no ".keep" "$(cat "$R")"
 d="$(load 'print(*(m.is_role(n) for n in sys.argv[2:]))' implementer tester12 orchestrator s _TEMPLATE -home 2 Tester nosuchrole)"
@@ -165,8 +174,9 @@ printf 'TMP_ARCHIVE_DIR=%s\nTMP_ASIDE_DIR=%s\nASIDE_RETENTION_DAYS=2\n' "$A" "$S
 o1="$(env AR_TEST_SEAMS=1 AR_NOW=2026-12-31T12:00:00 TMP_SCRATCH_CONF="$W/site.conf" TEAM_DIR="$T" python3 -I "$P" 2>&1)"; a=$?
 grep -q three-days "$R"; b=$?
 mkdir -p "$T/tmp-archive/2026-12-01/implementer/in-run-dir" "$T/tmp-aside"
-o2="$(env AR_TEST_SEAMS=1 AR_NOW=2026-12-31T12:00:00 TEAM_DIR="$T" python3 -I "$P" 2>&1)"; c=$?
-[ "$a$b$c" = 000 ] && listed "$T/tmp-archive/2026-12-01/implementer/in-run-dir" implementer 30d && ok "the roots come from the config file, and by default from the run dir (tmp-archive, tmp-aside)" || no "roots" "$a $b $c $o1 $o2"
+HA="$W/home2/.local/state/claude-orchestrator/tmp-archive"; mkdir -p "$HA/2026-12-01/implementer/in-home"; (A="$HA"; marked); (A="$T/tmp-archive"; marked)
+o2="$(env AR_TEST_SEAMS=1 AR_NOW=2026-12-31T12:00:00 HOME="$W/home2" TEAM_DIR="$T" python3 -I "$P" 2>&1)"; c=$?
+[ "$a$b$c" = 000 ] && listed "$HA/2026-12-01/implementer/in-home" implementer 30d && ! grep -q in-run-dir "$R" && ok "the roots come from the config file; by default the archive is in the home directory, not in the run dir" || no "roots" "$a $b $c $o1 $o2"
 refuse() { local what="$1" want="$2"; shift 2; out="$(env HOME="$W/home" python3 -I "$P" --team-dir "$T" "$@" 2>&1)"; rc=$?
   if [ "$rc" = 2 ] && grep -q "$want" <<<"$out"; then ok "refused: $what"; else no "refused: $what" "rc=$rc $out"; fi; }
 mkdir -p "$W/elsewhere"
