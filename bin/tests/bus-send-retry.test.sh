@@ -98,6 +98,15 @@ out="$(env -u INTER_SESSION_PORT -u TEAM_PORT BUS_SEND_RETRY_S=0 "$PY" "$BS" --n
 for i in $(seq 1 20); do /usr/bin/grep -q "viaport-$$" "$W/sink.out" 2>/dev/null && break; sleep 0.1; done
 [ $rc -eq 0 ] && /usr/bin/grep -q "viaport-$$" "$W/sink.out" && ok "8 --port: sent and delivered" || no "8 --port rc=$rc: $out"
 
+# 10 the bus is loopback, so a proxy named in the environment is never used (websockets >= 15 reads the proxy
+#    variables by default). The proxy named here is a closed port: a send that went through it would fail.
+out="$(env -u no_proxy -u NO_PROXY http_proxy=http://127.0.0.1:1 https_proxy=http://127.0.0.1:1 all_proxy=http://127.0.0.1:1 \
+  HTTP_PROXY=http://127.0.0.1:1 HTTPS_PROXY=http://127.0.0.1:1 ALL_PROXY=http://127.0.0.1:1 ws_proxy=http://127.0.0.1:1 \
+  BUS_SEND_RETRY_S=0 BUS_SEND_NAME=bsr "$PY" "$BS" --name bsr --to "$SINK" --text "noproxy-$$" 2>&1)"; rc=$?
+for i in $(seq 1 20); do /usr/bin/grep -q "noproxy-$$" "$W/sink.out" 2>/dev/null && break; sleep 0.1; done
+[ $rc -eq 0 ] && /usr/bin/grep -q "noproxy-$$" "$W/sink.out" && ok "10 proxy variables set: sent straight to the loopback bus" \
+  || no "10 proxy variables set: rc=$rc: $(tail -1 <<<"$out")"
+
 # 9 a bus that accepts and never answers is bounded. A stand-in server with its own data dir, token,
 #   port and pidfile (at <dir>/bin/server.py, so the identity check passes) in four modes: tcp (accepts,
 #   never speaks: the handshake hangs), ws (handshake done, no welcome: the welcome recv hung forever),
