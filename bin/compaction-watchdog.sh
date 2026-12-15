@@ -67,6 +67,11 @@
 #     watchdog writes a durable marker, fires ntfy, and posts a one-time notice
 #     into the orchestrator pane asking it to retire+respawn that worker.
 #
+# IDLE CLEAR (the probed workers, never the orchestrator): where a worker would be
+# nudged or compacted while idle, it is cleared and re-briefed instead when it is at a
+# unit boundary (bin/lib/boundary.sh; only roles listed in clear-at-dispatch.roles) and
+# has been idle for COMPACT_CLEAR_IDLE_SEC. See idle_clear_try.
+#
 # Read-only except the slash command / the one cooperative message. Never makes a
 # Claude API call, so it cannot itself be rate-limited.
 #
@@ -87,6 +92,9 @@
 #   COMPACT_CHECK_INTERVAL=180   seconds between full passes over all targets
 #   COMPACT_IDLE_SEC=45          pane must be unchanged this long = task boundary
 #   COMPACT_PRESERVE=<text>      focus instructions for a forced /compact
+#   COMPACT_CLEAR_IDLE=1         0 = never clear an idle worker, compact it as any other role
+#   COMPACT_CLEAR_IDLE_SEC=1200  idle seconds at a unit boundary before the clear; until then the nudge and the
+#                                forced /compact wait
 #   COMPACT_SOCKET=orchestrator  tmux -L socket name (the engine passes $TEAM_TMUX)
 #   COMPACT_SESSION=<name>       team session; if unset, first orch-* on the socket
 #                               (engine passes $TEAM_SESSION). Window 0 = orchestrator.
@@ -177,6 +185,9 @@ BUS_TIMEOUT="${COMPACT_BUS_TIMEOUT:-15}"
 # live team has, so a suite that runs this daemon against a mktemp TEAM_DIR can never
 # put a line on a live bus.
 BUS_SINK="${COMPACT_BUS_SINK:-}"
+CLEAR_IDLE="${COMPACT_CLEAR_IDLE:-1}"
+CLEAR_IDLE_SEC="${COMPACT_CLEAR_IDLE_SEC:-1200}"
+case "$CLEAR_IDLE_SEC" in ''|*[!0-9]*) CLEAR_IDLE_SEC=1200 ;; esac
 # How much of a transcript's end the jsonl probe reads (see probe_pct_from_jsonl).
 JSONL_TAIL_BYTES="${COMPACT_JSONL_TAIL_BYTES:-4194304}"
 
@@ -721,44 +732,68 @@ rebrief_tell() {
   fi
 }
 
-# _pending_wait <reason>: log a wait; once the marker is over 10 minutes old, tell the orchestrator once.
+# _pending_wait <reason>: log a wait; once the marker is over 10 minutes old, tell the orchestrator once. Called by
+# pending_rebrief only, with its CLEAR_PENDING and who.
 _pending_wait() {
-  log "clear-rebrief: pending rebrief waits ($1)"
+  log "clear-rebrief: pending rebrief of $who waits ($1)"
   local at; at="$(sed -n 's/^at=//p' "$CLEAR_PENDING" 2>/dev/null)"
   case "$at" in ''|*[!0-9]*) return 0 ;; esac
   if [ $(( $(date +%s) - at )) -gt 600 ] && ! grep -qx 'told=1' "$CLEAR_PENDING" 2>/dev/null; then
     echo 'told=1' >> "$CLEAR_PENDING"
-    rebrief_tell "the orchestrator pane was /cleared over 10 minutes ago and the rebrief has still not gone in ($1); it retries each cycle for up to an hour."
+    rebrief_tell "$who was /cleared over 10 minutes ago and the rebrief has still not gone in ($1); it retries each cycle for up to an hour."
   fi
 }
 
-# pending_rebrief <target>: retry a rebrief that did not go in after a /clear. The marker is dropped when it is over an
-# hour old, when the pane is in another session than the one the /clear started, or when a prompt was typed there
-# since: in each case somebody else has dealt with the pane. It fails closed: a marker whose session was never read is
-# dropped, a pane whose session cannot be read now waits, and a busy pane or one holding typed text is not touched. It
-# never types blind. A drop that leaves the pane unbriefed, and a wait past 10 minutes, are told to the orchestrator.
+# _pending_drop: end the retry. A worker's marker is emptied, not deleted: its path is computed from the role name.
+# Called by pending_rebrief only, with its CLEAR_PENDING and role.
+_pending_drop() { if [ -n "$role" ]; then : > "$CLEAR_PENDING"; else rm -f "$CLEAR_PENDING"; fi; }
+
+# pending_rebrief <target> [worker]: retry a rebrief that did not go in after a /clear; with a worker's role name, that
+# of an idle clear (idle_clear_try), from the role's own marker. The marker is dropped when it is over an hour old, when
+# the pane is in another session than the one the /clear started, or when a prompt was typed there since: in each case
+# somebody else has dealt with the pane. It fails closed: a marker whose session was never read is dropped, a pane whose
+# session cannot be read now waits, and a busy pane or one holding typed text is not touched. It never types blind. A
+# drop that leaves the pane unbriefed, and a wait past 10 minutes, are told to the orchestrator.
 pending_rebrief() {
-  local t="$1" want at sid jsonl etxt txt
+  local t="$1" role="${2:-}" who="the orchestrator pane" by_hand="Rebrief it by hand." want at from sid jsonl etxt txt
+  local CLEAR_PENDING="$CLEAR_PENDING"
+  if [ -n "$role" ]; then
+    CLEAR_PENDING="$CLEAR_PENDING-$role"; who="the $role pane"
+    by_hand="Rebrief it with bin/dispatch.sh $role --idle --rebrief-only, or dispatch its next unit."
+  fi
   want="$(sed -n 's/^sid=//p' "$CLEAR_PENDING" 2>/dev/null)"; at="$(sed -n 's/^at=//p' "$CLEAR_PENDING" 2>/dev/null)"
+  from="$(sed -n 's/^from=//p' "$CLEAR_PENDING" 2>/dev/null)"
   case "$at" in ''|*[!0-9]*) at=0 ;; esac
+  sid=""; jsonl=""
+  read -r sid jsonl < <(pane_session "$t")
+  # idle_clear_try writes from=<session before the /clear> first and sid= once it knows the new one. Only from= means
+  # that this daemon was stopped in between: the pane still in that session was never cleared, another one is the new one.
+  if [ -n "$from" ] && [ -z "$want" ] && [ -n "$sid" ]; then
+    if [ "$sid" = "$from" ]; then
+      _pending_drop; log "clear-rebrief: $who was not cleared (still in session $sid), marker dropped"; return 0
+    fi
+    want="$sid"; printf 'sid=%s\n' "$sid" >> "$CLEAR_PENDING"
+  fi
   if [ $(( $(date +%s) - at )) -gt 3600 ]; then
-    rm -f "$CLEAR_PENDING"; log "clear-rebrief: pending rebrief dropped (over an hour old)"
-    rebrief_tell "the orchestrator pane was /cleared over an hour ago and never rebriefed; the retry has stopped. Rebrief it by hand."
+    _pending_drop; log "clear-rebrief: pending rebrief of $who dropped (over an hour old)"
+    rebrief_tell "$who was /cleared over an hour ago and never rebriefed; the retry has stopped. $by_hand"
     return 0
   fi
   case "$want" in ''|unknown)
-    rm -f "$CLEAR_PENDING"; log "clear-rebrief: pending rebrief dropped (the /clear's session was never read)"
-    rebrief_tell "the orchestrator pane was /cleared but its session could not be read, so the rebrief is not retried. Rebrief it by hand."
+    if [ -n "$from" ] && [ -z "$want" ]; then _pending_wait "pane session unreadable"; return 0; fi
+    _pending_drop; log "clear-rebrief: pending rebrief of $who dropped (the /clear's session was never read)"
+    rebrief_tell "$who was /cleared but its session could not be read, so the rebrief is not retried. $by_hand"
     return 0 ;;
   esac
-  sid=""; jsonl=""
-  read -r sid jsonl < <(pane_session "$t")
   if [ -z "$sid" ]; then _pending_wait "pane session unreadable"; return 0; fi
   if [ "$sid" != "$want" ]; then
-    rm -f "$CLEAR_PENDING"; log "clear-rebrief: pending rebrief dropped (pane now in session $sid, the /clear started $want)"; return 0
+    _pending_drop; log "clear-rebrief: pending rebrief of $who dropped (pane now in session $sid, the /clear started $want)"; return 0
   fi
   if [ -n "$jsonl" ] && _transcript_has_prompt "$jsonl"; then
-    rm -f "$CLEAR_PENDING"; log "clear-rebrief: pending rebrief dropped (a prompt was typed in session $sid since the /clear)"; return 0
+    _pending_drop; log "clear-rebrief: pending rebrief of $who dropped (a prompt was typed in session $sid since the /clear)"
+    # For a worker that prompt can be a bus message that woke it: it works on without its digest.
+    [ -z "$role" ] || rebrief_tell "$who was /cleared while idle and took a message before its rebrief went in; its digest is $TEAM_DIR/digests/$role.md."
+    return 0
   fi
   etxt="$(tmux_o capture-pane -e -t "$t" -p 2>/dev/null)"
   txt="$(printf '%s' "$etxt" | strip_ansi)"
@@ -766,11 +801,64 @@ pending_rebrief() {
   case "$(input_class "$txt" "$etxt")" in
     real) _pending_wait "real unsubmitted text on the input line"; return 0 ;;
   esac
-  if send_rebrief "$t" noblind; then
-    rm -f "$CLEAR_PENDING"; log "clear-rebrief: pending rebrief sent (session ${sid:-unknown})"
+  if { [ -z "$role" ] && send_rebrief "$t" noblind; } || { [ -n "$role" ] && idle_dispatch "$role" --rebrief-only >/dev/null; }; then
+    _pending_drop; log "clear-rebrief: pending rebrief of $who sent (session ${sid:-unknown})"
   else
     _pending_wait "rebrief not seen submitted"
   fi
+}
+
+# idle_dispatch <role> [--dry-run|--rebrief-only]: bin/dispatch.sh --idle for this team; prints its last line. A child
+# process, so it always runs the code on disk. It gets neither this daemon's lock (fd 200) nor its stdin, which in the
+# main loop is the target list.
+idle_dispatch() {
+  local role="$1" out rc; shift
+  out="$(TEAM_DIR="$TEAM_DIR" TEAM_TMUX="$SOCK" ${COMPACT_DISPATCH:-bash "$repo/bin/dispatch.sh"} "$role" --idle "$@" 2>&1 </dev/null 200>&-)"; rc=$?
+  printf '%s' "${out##*$'\n'}"
+  return "$rc"
+}
+
+# idle_clear_try <role> <target> <idle s> <pct>: called where an idle worker is in the nudge or force band. Exit 0:
+# handled, neither nudge nor /compact now; 1: go on as for any other role.
+# A compaction keeps a summary of the finished units; a cleared worker starts again from its system prompt, its digest
+# and its handoff notes, which is less context and loses nothing it still needs, because it is at a unit boundary
+# (bin/lib/boundary.sh, checked again by bin/dispatch.sh --idle right before it types). The clear waits until the worker
+# has been idle CLEAR_IDLE_SEC, so that a dispatch arriving soon after a unit finds its context in place. The nudge and
+# the forced /compact come after COMPACT_IDLE_SEC, much earlier, so they wait too while the boundary holds.
+# A re-brief that did not go in is retried by pending_rebrief from the marker $CLEAR_PENDING-<role>, which is written
+# before the /clear: a daemon stopped in the middle finds it at its next start. An empty marker means nothing pending.
+idle_clear_try() {
+  local role="$1" t="$2" idle="$3" pct="$4" out rc sid _j m="$CLEAR_PENDING-$1"
+  [ "$CLEAR_IDLE" = 1 ] && [ "$role" != orchestrator ] || return 1
+  if [ "$idle" -lt "$CLEAR_IDLE_SEC" ]; then
+    out="$(idle_dispatch "$role" --dry-run)"; rc=$?
+    if [ "$rc" = 0 ]; then
+      log "[$role] IDLE-CLEAR wait: at a unit boundary at ${pct}%, idle ${idle}s of ${CLEAR_IDLE_SEC}s; no nudge or /compact meanwhile"
+      return 0
+    fi
+  else
+    sid=""; read -r sid _j < <(pane_session "$t")
+    mkdir -p "$HEALTH_DIR" 2>/dev/null
+    if [ -z "$sid" ] || ! printf 'from=%s\nat=%s\n' "$sid" "$(date +%s)" > "$m"; then
+      log "[$role] idle-clear: no session id or marker file, not cleared; nudge or /compact as before"; return 1
+    fi
+    out="$(idle_dispatch "$role")"; rc=$?
+    case "$rc" in
+      0) : > "$m"; last_fp[$role]=""
+         log "[$role] IDLE-CLEAR: context ${pct}%, idle ${idle}s: cleared and re-briefed instead of compacted ($out)"
+         return 0 ;;
+      1|2|3|4|126|127) : > "$m" ;;   # nothing was typed
+      5) sid=""; read -r sid _j < <(pane_session "$t")
+         printf 'sid=%s\n' "${sid:-unknown}" >> "$m"
+         log "[$role] IDLE-CLEAR: cleared but NOT re-briefed; the main loop retries the re-brief ($out)"
+         return 0 ;;
+      *) log "[$role] IDLE-CLEAR: bin/dispatch.sh ended with rc $rc; the next pass finds out whether the /clear went in"
+         return 0 ;;
+    esac
+  fi
+  if [ "$rc" = 4 ]; then log "[$role] idle-clear: left alone this pass ($out)"; return 0; fi
+  case "$out" in *"fail config:"*) ;; *) log "[$role] idle-clear: ${out:-no answer, rc $rc}; nudge or /compact as before" ;; esac
+  return 1
 }
 
 # Escalate a WORKER that is at the unrecoverable ceiling to the orchestrator (it
@@ -1123,6 +1211,10 @@ process_target() {
   probe_fail[$role]=0; probe_blind_alarmed[$role]=0
   [ -s "$bcf" ] && : > "$bcf" 2>/dev/null
 
+  # An idle worker at a unit boundary is cleared, not compacted.
+  if [ "$is_orch" != 1 ] && [ "$_busy" != 1 ] && [ "$pct" -ge "$NUDGE_R" ] && idle_clear_try "$role" "$t" "$idle" "$pct"; then
+    return
+  fi
   if [ "$pct" -ge "$FORCE_R" ]; then
     if [ $(( nowt - ${last_compact[$role]:-0} )) -ge "$DEBOUNCE" ]; then
       log "[$role] FORCE: context ${pct}% >= ${FORCE_R}% after ${idle}s idle (preserve: ${PRESERVE})"
@@ -1204,6 +1296,10 @@ while :; do
     [ -n "$role" ] || continue
     if [ "$orchflag" = 1 ] && [ -f "$CLEAR_PENDING" ]; then
       pending_rebrief "$target"
+      continue
+    fi
+    if [ "$orchflag" != 1 ] && [ -s "$CLEAR_PENDING-$role" ]; then
+      pending_rebrief "$target" "$role"
       continue
     fi
     process_target "$role" "$target" "$orchflag" "$probeflag"

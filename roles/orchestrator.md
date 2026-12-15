@@ -165,14 +165,18 @@ recorded in the ledger is the primary path.
   awaiting operator review. Anything it moved is verbatim in `state-archive.md`.
 - **Dispatch only through `bin/dispatch.sh <role> <brief> [--unit U] [--note '...']`.**
   When the role is listed in `clear-at-dispatch.roles` and is at a unit boundary
-  (idle, inbox delivered, no unit it owns in progress or `paused`, no unanswered
-  question, no background job, its git trees committed, context of at least
-  `CLEAR_MIN_TOKENS`), the script clears it and re-briefs it with a generated
-  digest (`$TEAM_DIR/digests/<role>.md`) and the brief, so the next unit does not
-  carry the last one's context. Otherwise it sends the dispatch line on the bus, as
-  before; it prints which path it took and why. A raw bus line starting `dispatch`
-  is refused by a gate. Set a unit aside for another with `status: paused` in the
-  ledger, so the role holding it is not cleared.
+  (idle, inbox delivered, a current handoff note `$TEAM_DIR/handoff/<unit>.md` for
+  every unit it holds, no unanswered question, no background job, its git trees
+  committed, context of at least `CLEAR_MIN_TOKENS`), the script clears it and
+  re-briefs it with a generated digest (`$TEAM_DIR/digests/<role>.md`) and the
+  brief, so the next unit does not carry the last one's context. Otherwise it sends
+  the dispatch line on the bus, as before, and asks there for missing handoff notes;
+  it prints which path it took and why. It can take a minute or two: it waits up to
+  60 s for a role that has just stopped. Always pass `--unit`: the ledger entry you
+  wrote for the unit does not stop the clear then. A raw bus line starting
+  `dispatch` is refused by a gate. Set a unit aside for another with
+  `status: paused` in the ledger, so the role holding it is not cleared before it
+  has written its handoff note.
 - **Drain the inbox in batches.** When several `/is` messages are queued, process
   them all in one turn and act once, rather than one full-context turn per
   message. Most inbound is `done:`/`answer:`; acknowledge in bulk.

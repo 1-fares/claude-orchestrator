@@ -81,6 +81,12 @@ keep private data out of the tree.
   you to compact, finish the current step, write your state, run the `touch`
   command it gives, and end your turn; the watchdog then sends `/compact`. A
   session cannot run `/compact` itself.
+- **Leave a handoff note when you stop on a unit you still hold** (it waits for a
+  review, CI or an answer, or is paused). Write `$TEAM_DIR/handoff/<unit>.md`, at most
+  15 lines: state, next step, what it waits for, worktree, branch and head. Rewrite it
+  each time you stop: a note older than your last work on the unit does not count, and
+  you are not cleared between units without one. After a clear, read it before you
+  resume the unit (README "Clear at the next dispatch").
 
 ## Coordination conventions
 
@@ -242,8 +248,8 @@ Detail for each entry: the README section named, a doc, or the script header.
   limit stands, and releases a native usage wait that outlives the limit; README
   "API rate-limit resilience"),
   `bin/compaction-watchdog.sh` (early
-  compaction; README "Context cost control"), `bin/tmux-watchdog.sh` (crash
-  detection, daemon restarts; README "Crash recovery"),
+  compaction, or a clear at a unit boundary; README "Context cost control"),
+  `bin/tmux-watchdog.sh` (crash detection, daemon restarts; README "Crash recovery"),
   `bin/permission-mode-watchdog.sh` (holds the launch permission mode; README
   "Safety and unattended running"), `bin/host-ram-watchdog.sh` and
   `bin/disk-tmp-watchdog.sh` (host guards; the latter runs

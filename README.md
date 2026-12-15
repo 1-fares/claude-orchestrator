@@ -802,10 +802,24 @@ The boundary is read from durable state, never from the role's memory, and an un
 state fails: the pane shows no busy marker and an empty input box; the transcript has not
 changed for 60 s (`BOUNDARY_IDLE_S`); the last call's context is at least 100k tokens
 (`CLEAR_MIN_TOKENS`; below that a clear gains little); the role's inbox is fully delivered;
-api-watchdog has no stall on it; no unit it owns is assigned, in progress, `paused`, in
-review, integrating or blocked; its last question to a peer is answered (24 h); no
-background Bash job besides the bus reader runs under it; and the git trees it used have no
-uncommitted tracked change. The orchestrator is never cleared by this path.
+api-watchdog has no stall on it; every unit it owns that is assigned, in progress, `paused`,
+in review, integrating or blocked has a current handoff note; its last question to a peer is
+answered (24 h); no background Bash job besides the bus reader runs under it; and the git
+trees it used have no uncommitted tracked change. The orchestrator is never cleared by this
+path.
+
+A handoff note is `$TEAM_DIR/handoff/<unit>.md`, written by the role when it stops work on a
+unit it still holds (state, next step, what it waits for, worktree and branch). It is current
+while the role has made no later tool call that names the unit; reads, status lines, bus
+messages and ledger edits do not age it. Roles nearly always hold a unit that waits for a
+review, CI or an answer, so without the notes few dispatches would clear. When notes are
+missing, the bus line names the units and asks for them, and the next dispatch can clear. The
+unit being dispatched (`--unit`) needs no note until a tool call of the role names it.
+
+A role whose transcript changed less than 60 s ago is waited for, up to 60 s in total
+(`DISPATCH_IDLE_WAIT_S`); a busy pane is not. The `/is` listener hands a role the first 400
+characters of a message, so a longer dispatch line is written whole to
+`$TEAM_DIR/dispatch-text/` and a shorter line names that file.
 
 The clear is driven synchronously by `dispatch.sh` with the observed typing of
 `bin/lib/tmux-input.sh` (it refuses a menu, a dialog or typed text, and confirms each
@@ -815,9 +829,8 @@ because a long path wraps mid-word, and Enter is pressed again only while the bo
 only the text being sent. If `/clear` cannot be typed, nothing happened and the bus line goes out. If
 `/clear` went in and the re-brief did not, the script says so and exits 1;
 `--rebrief-only` types the re-brief alone. Every path is a line in
-`$TEAM_DIR/dispatch.log`. Not built yet: clearing an idle worker at a boundary from the
-compaction watchdog instead of compacting it, and driving the clear from a supervisor
-daemon rather than from the orchestrator's own call.
+`$TEAM_DIR/dispatch.log`. The compaction watchdog uses the same script to clear a worker that
+stays idle at a boundary (`--idle`, next section).
 
 ### Context cost control (compaction-watchdog)
 
@@ -853,6 +866,13 @@ when its model record (`$TEAM_DIR/models/<role>`) names the top tier's model:
   `/compact <focus instructions>` as a backstop. By then auto-compact is
   imminent anyway, so a controlled forced compaction is the safer of two
   certainties.
+
+A top-tier worker listed in `clear-at-dispatch.roles` that is over a threshold while idle
+at a unit boundary (see "Clear at the next dispatch") is neither nudged nor compacted: once
+it has been idle for `COMPACT_CLEAR_IDLE_SEC` (default 1200) the watchdog has
+`bin/dispatch.sh <role> --idle` clear it and type a re-brief that names its digest and
+hands out no unit. A re-brief that does not go in is retried each cycle for up to an
+hour. `COMPACT_CLEAR_IDLE=0` turns this off.
 
 The orchestrator re-reads its ledger/state after compaction, so no working
 knowledge is lost. The daemon makes no Claude API call, so it cannot itself be

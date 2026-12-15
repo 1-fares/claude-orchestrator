@@ -269,10 +269,6 @@ scoped for single-user/local/trusted use; A2A targets cross-org networked agents
 
 Not built when those were added (STATUS.md "Role launch and context"):
 
-- **Idle clear.** The compaction watchdog compacts an idle worker; at a unit boundary
-  (`bin/lib/boundary.sh`) it could clear and re-brief it instead, after it has been idle for a
-  while, and drive the clear from the daemon rather than from the orchestrator's own
-  `bin/dispatch.sh` call.
 - **Bus follower.** Show a message from outside the team only as a pointer to its inbox line;
   a checker that reports a follower whose heartbeat (`status`: `hb_age`, `stall_age`) has
   stopped while lines wait.
