@@ -22,16 +22,32 @@ command -v lsof >/dev/null || { echo "SKIP: lsof is not installed, and without i
 unset TEAM_DIR DEPLOY_DIR TMP_SCRATCH_ROOT TMP_ARCHIVE_DIR TMP_ASIDE_DIR TMP_MOVER_PROJECTS_DIR TMP_MOVER_SESSIONS_DIR \
   TMP_MOVER_NOTES TMP_MOVER_MIN_AGE_H TMP_MOVER_MAX_ARCHIVE_PCT TSM_TEST_ROOT
 export TMP_SCRATCH_CONF="$repo/config/tmp-scratch.conf"
+# A docker of the test's own comes first on PATH: the host's containers decide nothing here.
+FB="$W/fakebin"; mkdir -p "$FB"; export PATH="$FB:$PATH" TSM_FAKE_DOCKER=""
+cat > "$FB/docker" <<'SH'
+#!/bin/sh
+# fake docker: TSM_FAKE_DOCKER=fail, or the source path of one bind mount
+[ "$TSM_FAKE_DOCKER" = fail ] && exit 1
+case "$1" in
+  ps) echo fake-container-1 ;;
+  inspect) printf '/var/lib/elsewhere\n%s\n' "$TSM_FAKE_DOCKER" ;;
+esac
+SH
+chmod +x "$FB/docker"
 helpers=()
 stop_helpers() { local p; for p in ${helpers[@]+"${helpers[@]}"}; do kill "$p" 2>/dev/null; done; }
 trap stop_helpers EXIT
 
-R="$W/root"; P="$W/projects"; S="$W/sessions"; PJ="-home-user-projects-app"
-mkdir -p "$R/$PJ" "$P/$PJ" "$S"
+R="$W/root"; P="$W/projects"; S="$W/sessions"; PJ="-home-user-projects-app"; N="$W/notes"
+mkdir -p "$R/$PJ" "$P/$PJ" "$S" "$N"
+# ctime cannot be set back, so a run on a test root takes one second as the age (--min-age-h below 1 is allowed only
+# there): what was made before a `settle` is old, and new is what carries a time one hour ahead.
+AGE=0.0003; settle() { sleep 1.5; }
 [ "$(stat -c %d "$R")" != "$(stat -c %d "$A")" ] && ok "precondition: root and archive are on different file systems" \
   || no "precondition: two file systems" "root $(stat -c %d "$R") archive $(stat -c %d "$A")"
 day="$(date -u +%Y-%m-%d)"
 old() { touch -d '3 days ago' "$1"; }
+new() { touch -d '+1 hour' "$1"; }
 # load <python code>: run it with the mover loaded as m (functions only, main not called); more arguments in sys.argv[2:].
 load() { local code="$1"; shift; python3 -I - "$M" "$@" <<PY
 import importlib.util, os, sys
@@ -39,11 +55,14 @@ spec = importlib.util.spec_from_file_location("tsm", sys.argv[1]); m = importlib
 $code
 PY
 }
+# The processes of this host that cannot be read (see section 10) are no part of what is tested elsewhere.
+TMP_SCRATCH_UNREADABLE_OK="$(load 'names = [p["comm"] for p in m.checks.scan_processes(os.getuid(), os.getpid()) if p["missing"]]
+print(",".join([m.conf.DEFAULTS["TMP_SCRATCH_UNREADABLE_OK"]] + names))')"; export TMP_SCRATCH_UNREADABLE_OK
 
 # mk <session> [fresh]: a session dir with a file and a transcript (old unless "fresh").
 mk() {
   mkdir -p -- "$R/$PJ/$1/scratchpad" && printf 'data %s\n' "$1" > "$R/$PJ/$1/scratchpad/f.txt"
-  : > "$P/$PJ/$1.jsonl"; [ "${2:-}" = fresh ] || old "$P/$PJ/$1.jsonl"
+  : > "$P/$PJ/$1.jsonl"; if [ "${2:-}" = fresh ]; then new "$P/$PJ/$1.jsonl"; else old "$P/$PJ/$1.jsonl"; fi
 }
 mk dead-1                                   # POSITIVE CONTROL: must move
 mk live-cmd                                 # named in a live process cmdline
@@ -51,7 +70,7 @@ mk live-env                                 # named ONLY in a live process envir
 mk live-cwd                                 # a live process has its cwd inside
 mk live-fd                                  # a live process holds a file open inside, named nowhere else
 mk live-rec                                 # a live pid's Claude Code session record names it
-mk fresh-1 fresh                            # transcript younger than 24 h
+mk fresh-1 fresh                            # transcript younger than the age
 mkdir -p "$R/$PJ/no-transcript"             # no transcript at all
 mk "-dash name"                             # leading dash and a blank, dead: must move
 mk mode000; mkdir -p "$R/$PJ/mode000/scratchpad/locked/inner"; echo x > "$R/$PJ/mode000/scratchpad/locked/inner/y"
@@ -80,7 +99,10 @@ grep -qa live-env "/proc/$p_env/environ" && ! grep -qa live-env "/proc/$p_env/cm
 ! grep -qa live-fd "/proc/$p_fd/cmdline" "/proc/$p_fd/environ" && grep -q live-fd <<<"$(ls -l "/proc/$p_fd/fd")" \
   && ok "precondition: the fd helper names live-fd only through an open fd" || no "precondition fd" "$(ls -l "/proc/$p_fd/fd")"
 
-run() { TSM_TEST_ROOT=1 python3 -I "$M" --root "$R" --projects "$P" --sessions "$S" --archive "$A" --log "$W/m.log" "$@"; }
+# mover <root> <projects> <archive> <log> [option...]
+mover() { local r="$1" p="$2" a="$3" l="$4"; shift 4
+  TSM_TEST_ROOT=1 python3 -I "$M" --root "$r" --projects "$p" --sessions "$S" --archive "$a" --notes "$N" --log "$l" --min-age-h "$AGE" "$@"; }
+run() { mover "$R" "$P" "$A" "$W/m.log" "$@"; }
 
 echo "== 0. guards and settings"
 python3 -I "$M" --root "$R" --projects "$P" --sessions "$S" --archive "$A" >/dev/null 2>&1; rc=$?
@@ -98,7 +120,8 @@ out="$(TSM_TEST_ROOT=1 python3 -I "$M" --root "$R0" --projects "$P0" --sessions 
 [ "$rc" = 2 ] && grep -q 'no archive (--archive, TMP_ARCHIVE_DIR in .*, or TEAM_DIR)' <<<"$out" \
   && ok "without --archive, TMP_ARCHIVE_DIR and TEAM_DIR the run is refused (rc 2)" || no "no archive" "rc=$rc $out"
 mkdir -p "$W/team0"
-out="$(TEAM_DIR="$W/team0" TSM_TEST_ROOT=1 python3 -I "$M" --root "$R0" --projects "$P0" --sessions "$S" 2>&1)"; rc=$?
+settle
+out="$(TEAM_DIR="$W/team0" TSM_TEST_ROOT=1 python3 -I "$M" --root "$R0" --projects "$P0" --sessions "$S" --min-age-h "$AGE" 2>&1)"; rc=$?
 [ "$rc" = 0 ] && grep -q "archive=$W/team0/tmp-archive/$day " <<<"$out" && grep -q "WOULD MOVE '$D0'" <<<"$out" && ok "the default archive is \$TEAM_DIR/tmp-archive" || no "default archive" "rc=$rc $(head -1 <<<"$out")"
 cat > "$W/site.conf" <<CONF
 # a deployment's copy
@@ -112,6 +135,7 @@ out="$(TMP_SCRATCH_CONF="$W/site.conf" python3 -I "$M" 2>&1)"; rc=$?
 [ "$rc" = 0 ] && grep -q "start dry-run root=$R0 archive=$W/conf-archive/$day min-age=100h" <<<"$out" && grep -q "SKIP '$D0': transcript 72.0h old" <<<"$out" \
   && ok "root, archive, transcripts, session records and age come from the config file; its root needs no test flag" || no "config file" "rc=$rc $(head -2 <<<"$out")"
 out="$(TMP_SCRATCH_CONF="$W/site.conf" TMP_MOVER_MIN_AGE_H=08 TMP_MOVER_MAX_ARCHIVE_PCT=49.5 load 'm.fs_used_pct_after = lambda path, extra: 50.0
+m.newest_write_age_h = lambda *a, **k: 100.0
 sys.exit(m.main([]))' 2>&1)"
 grep -q "min-age=8h" <<<"$out" && grep -q "SKIP '$D0': the archive filesystem would reach 50.0% (limit 49.5%" <<<"$out" \
   && ok "an environment variable overrides the file (08 is 8)" || no "env over file" "$(head -2 <<<"$out")"
@@ -146,6 +170,7 @@ echo "== 1. the archive file system limit, and an interrupted move"
 IN=c0ffee00-intr-4000-8000-0000000000aa
 mkdir -p "$R/$PJ/.tsm-moving.$IN/scratchpad"; echo i > "$R/$PJ/.tsm-moving.$IN/scratchpad/f.txt"
 : > "$P/$PJ/$IN.jsonl"; old "$P/$PJ/$IN.jsonl"
+settle
 out="$(run --apply --max-archive-pct 0)"
 [ -d "$R/$PJ/dead-1" ] && grep -q "SKIP '$PJ/dead-1': the archive filesystem would reach" <<<"$out" && grep -q "end apply: moved 0 " <<<"$out" \
   && ok "a move that would take the archive file system past --max-archive-pct is skipped (moved 0)" || no "space limit" "$(grep dead-1 <<<"$out")"
@@ -168,7 +193,7 @@ done
 grep -q "SKIP '$PJ/live-cmd': referenced by pid $p_cmd" <<<"$out" && ok "the skip names the referencing pid" || no "pid in skip" "$(grep live-cmd <<<"$out")"
 grep -q "SKIP '$PJ/live-env': referenced by pid $p_env (timeout, environ)" <<<"$out" && ok "a path held only in an environment variable is seen" || no "environ" "$(grep live-env <<<"$out")"
 grep -q "SKIP '$PJ/live-rec': live Claude session pid $p_rec" <<<"$out" && ok "a live Claude Code session record blocks the move" || no "record" "$(grep live-rec <<<"$out")"
-kept fresh-1 && grep -q "SKIP '$PJ/fresh-1': transcript 0.0h old" <<<"$out" && ok "a fresh transcript is skipped" || no "fresh" "$(grep fresh-1 <<<"$out")"
+kept fresh-1 && grep -q "SKIP '$PJ/fresh-1': transcript -1.0h old" <<<"$out" && ok "a fresh transcript is skipped" || no "fresh" "$(grep fresh-1 <<<"$out")"
 [ -d "$R/$PJ/no-transcript" ] && grep -q "SKIP '$PJ/no-transcript': no transcript" <<<"$out" && ok "no transcript: skipped" || no "no transcript" ""
 moved "-dash name" && ok "a name with a leading dash and a blank moves intact" || no "dash name" "$(grep dash <<<"$out")"
 moved mode000 && [ -f "$A/$day/$PJ/mode000/scratchpad/locked/inner/y" ] && [ -r "$A/$day/$PJ/mode000/scratchpad/locked" ] \
@@ -208,7 +233,9 @@ printf '%s' "$R2/$PJ/$RS/scratchpad" > "$W/pf"; : > "$W/created"
   while [ "$SECONDS" -lt "$end" ] && [ ! -e "$W/race-done" ]; do i=$((i+1)); { echo x > "$d/w$i"; } 2>/dev/null && echo "$i" >> "$W/created"; sleep 0.02; done ) &
 wp=$!
 sleep 0.3
-out2="$(TSM_TEST_ROOT=1 python3 -I "$M" --root "$R2" --projects "$P2" --sessions "$S" --archive "$A" --log "$W/m2.log" --apply)"
+# The write-time check would see this writer, so it is off here: what is tested is the rename before the copy.
+out2="$(TSM_TEST_ROOT=1 load 'm.newest_write_age_h = lambda *a, **k: 100.0
+sys.exit(m.main(sys.argv[2:]))' --root "$R2" --projects "$P2" --sessions "$S" --archive "$A" --notes "$N" --log "$W/m2.log" --apply)"
 : > "$W/race-done"; wait "$wp"
 lost=0; nc=0
 while read -r i; do nc=$((nc+1)); [ -e "$R2/$PJ/$RS/scratchpad/w$i" ] || [ -e "$A/$day/$PJ/$RS/scratchpad/w$i" ] || lost=$((lost+1)); done < "$W/created"
@@ -218,7 +245,7 @@ grep -q "MOVED '$PJ/$RS'" <<<"$out2" && ok "the session really moved while the w
 echo "== 5. no rename ever replaces a directory that appeared again"
 BK=c0ffee00-back-4000-8000-0000000000bb
 mkdir -p "$R/$PJ/.tsm-moving.$BK/scratchpad" "$R/$PJ/$BK"; : > "$P/$PJ/$BK.jsonl"; old "$P/$PJ/$BK.jsonl"
-ino0="$(stat -c %i "$R/$PJ/$BK")"
+ino0="$(stat -c %i "$R/$PJ/$BK")"; settle
 out="$(run --apply)"; rc=$?
 [ "$(stat -c %i "$R/$PJ/$BK" 2>/dev/null)" = "$ino0" ] && [ -d "$R/$PJ/.tsm-moving.$BK/scratchpad" ] \
   && grep -q "FAIL $PJ/'.tsm-moving.$BK': .*cannot be put back" <<<"$out" && [ "$rc" = 3 ] \
@@ -251,12 +278,12 @@ lh=()
 ( cd / && exec timeout 300 bash -c 'sleep 300; :' tsm-holder "$L3/sp ace/out.log" ) & lh+=("$!")
 ( cd / && TSM_HOLDER_OUT="$L3/env space/n.sink" exec timeout 300 sleep 300 ) & lh+=("$!")
 helpers+=("${lh[@]}")
-sleep 0.5
+settle
 lit=0; for pp in "${lh[@]}"; do
   for pc in $(pgrep -P "$pp") "$pp"; do grep -qaE 'c0ffee00-lnk' "/proc/$pc/cmdline" "/proc/$pc/environ" 2>/dev/null && lit=1
     grep -q 'c0ffee00-lnk' <<<"$(ls -l "/proc/$pc/fd" "/proc/$pc/cwd" 2>/dev/null)" && lit=1; done; done
 [ "$lit" = 0 ] && ok "precondition: no helper names a link session literally, by cwd or by an open fd" || no "precondition links" ""
-out="$(TSM_TEST_ROOT=1 python3 -I "$M" --root "$R3" --projects "$P3" --sessions "$S" --archive "$A" --log "$W/m3.log" --apply)"; rc=$?
+out="$(mover "$R3" "$P3" "$A" "$W/m3.log" --apply)"; rc=$?
 for s in "$sA:argv, absolute" "$sE:environ" "$sR:argv, relative to the cwd" "$sB:a bare argv name, no slash" \
          "$sS:argv, a name with a blank" "$sV:environ, a name with a blank"; do
   id="${s%%:*}"; how="${s#*:}"
@@ -280,7 +307,7 @@ for s in "$bA" "$sU" "$bF" zzzz0001-late-4000-8000-0000000000d4 zzzz0002-late-40
 done
 echo x > "$R4/$PJ/$sU/scratchpad/"$'bad\xff\xfename'; chmod 000 "$R4/$PJ/$sU/scratchpad/"$'bad\xff\xfename'
 printf '%s\t%s\t%s\t%s\n' "$PJ" "$bF" 2026-01-01 "mv rc 1" > "$A4/.tmp-scratch-mover.failed"
-out="$(TSM_TEST_ROOT=1 python3 -I "$M" --root "$R4" --projects "$P4" --sessions "$S" --archive "$A4" --log "$W/m4.log" --apply 2>"$W/m4.err")"; rc=$?
+settle; out="$(mover "$R4" "$P4" "$A4" "$W/m4.log" --apply 2>"$W/m4.err")"; rc=$?
 [ "$rc" = 0 ] && ! grep -q Traceback "$W/m4.err" && grep -q "end apply: moved 3 " <<<"$out" \
   && ok "non-UTF-8 names: rc 0, no traceback, end line reached (moved 3)" || no "utf8 run" "rc=$rc $(head -c 600 "$W/m4.err") $(tail -2 <<<"$out")"
 [ ! -e "$R4/$PJ/$bA" ] && [ -f "$A4/$day/$PJ/$bA/scratchpad/f.txt" ] && grep -q 'MOVED .*aaaa0000-b\\udcff\\udcfe' <<<"$out" \
@@ -296,10 +323,10 @@ grep -q 'aaaa0000-b\\udcff' "$W/m4.log" && ok "the log file has the escaped line
 
 # inject <root> <projects> <archive> <code> [option...]: the real main() with one function of the mover replaced by <code>.
 inject() { local r="$1" p="$2" a="$3" code="$4"; shift 4; TSM_TEST_ROOT=1 load "$code
-sys.exit(m.main(sys.argv[2:]))" --root "$r" --projects "$p" --sessions "$S" --archive "$a" --log "$W/inject.log" "$@"; }
+sys.exit(m.main(sys.argv[2:]))" --root "$r" --projects "$p" --sessions "$S" --archive "$a" --notes "$N" --log "$W/inject.log" --min-age-h "$AGE" "$@"; }
 R5="$W/root5"; P5="$W/projects5"; A5="$W/archive5"; mkdir -p "$P5/$PJ" "$A5"
 b1=bbbb0001-boom-4000-8000-0000000000e1; b2=bbbb0002-next-4000-8000-0000000000e2
-for s in "$b1" "$b2"; do mkdir -p "$R5/$PJ/$s/scratchpad"; echo data > "$R5/$PJ/$s/scratchpad/f.txt"; : > "$P5/$PJ/$s.jsonl"; old "$P5/$PJ/$s.jsonl"; done
+for s in "$b1" "$b2"; do mkdir -p "$R5/$PJ/$s/scratchpad"; echo data > "$R5/$PJ/$s/scratchpad/f.txt"; : > "$P5/$PJ/$s.jsonl"; old "$P5/$PJ/$s.jsonl"; done; settle
 out="$(inject "$R5" "$P5" "$A5" 'real = m.transcript_age_h
 def boom(projects, project, session):
     if "boom" in session:
@@ -328,7 +355,8 @@ echo late > "$R6/$PJ/$lt/scratchpad/f.txt"
 long=$(printf 'd%.0s' $(seq 120))
 ( cd "$R6/$PJ/$dp/scratchpad" || exit 1; for i in $(seq 40); do mkdir "$long" && cd "$long" || exit 1; done; echo deep > f ) \
   && ok "precondition: a tree deeper than PATH_MAX was built (40 x 120 characters)" || no "precondition deep" ""
-run6() { TSM_TEST_ROOT=1 python3 -I "$M" --root "$R6" --projects "$P6" --sessions "$S" --archive "$A6" --log "$W/m6.log" "$@" 2>"$W/m6.err"; }
+run6() { mover "$R6" "$P6" "$A6" "$W/m6.log" "$@" 2>"$W/m6.err"; }
+settle
 out="$(run6)"; rc=$?
 [ "$rc" = 0 ] && [ "$(ls -A "$R6")" = "$PJ" ] && ok "a dry run creates no lock file (nothing at all) under the root" || no "dry-run lock" "rc=$rc $(ls -A "$R6")"
 out="$(run6 --apply)"; rc=$?
@@ -337,8 +365,8 @@ out="$(run6 --apply)"; rc=$?
   && ok "a session holding only directories is not moved" || no "empty session" "$(grep "$e0" <<<"$out")"
 [ ! -e "$R6/$PJ/$z0" ] && [ -f "$A6/$day/$PJ/$z0/scratchpad/empty-file" ] \
   && ok "control: a session with one zero-byte file is content and moves" || no "zero-byte control" "$(grep "$z0" <<<"$out")"
-[ -d "$R6/$PJ/$dp/scratchpad" ] && [ ! -e "$A6/$day/$PJ/$dp" ] && grep -qE "SKIP '$PJ/$dp': cannot be copied whole: .*(File name too long|cannot be listed)" <<<"$out" \
-  && ok "a tree deeper than PATH_MAX is a skip naming why, left in place" || no "deep tree" "$(grep "$dp" <<<"$out" | cut -c1-160)"
+[ -d "$R6/$PJ/$dp/scratchpad" ] && [ ! -e "$A6/$day/$PJ/$dp" ] && grep -q "SKIP '$PJ/$dp': write times cannot be read under it" <<<"$out" \
+  && ok "a tree deeper than PATH_MAX is a skip, left in place" || no "deep tree" "$(grep "$dp" <<<"$out" | cut -c1-160)"
 [ "$rc" = 0 ] && ! grep -q Traceback "$W/m6.err" && [ -f "$A6/$day/$PJ/$lt/scratchpad/f.txt" ] \
   && ok "... rc 0, no traceback, and the session after it still moves" || no "deep rc" "rc=$rc $(head -c 300 "$W/m6.err")"
 nc_err="$(load 'real_walk = os.walk
@@ -354,7 +382,7 @@ echo "== 9. the per-session scratchpads <root>/s/<id>/"
 # <id> = scratch_id(session id). ctime cannot be set back, so this section runs with --min-age-h 0.00834 (30 s, allowed
 # only with a test root): everything made before the 32 s pause is "old", everything after it "new". Session records,
 # notes and a fake docker of its own. Only the dead one and the one named in an old entry may move.
-R7="$W/root7"; P7="$W/projects7"; S7="$W/sessions7"; FB="$W/fakebin"; mkdir -p "$R7/s" "$P7/$PJ" "$S7" "$FB"
+R7="$W/root7"; P7="$W/projects7"; S7="$W/sessions7"; mkdir -p "$R7/s" "$P7/$PJ" "$S7"
 MA=0.00834
 sidof() { load 'print(m.scratch_id(sys.argv[2]))' "$1"; }
 # The rule was checked against directories Claude Code made; the ids here are invented and pin the formula.
@@ -369,16 +397,6 @@ mks() {
   : > "$P7/$PJ/$1.jsonl"; [ "${2:-}" = fresh ] || old "$P7/$PJ/$1.jsonl"
   printf '%s' "$id"
 }
-cat > "$FB/docker" <<'SH'
-#!/bin/sh
-# fake docker: TSM_FAKE_DOCKER=fail, or the source path of one bind mount
-[ "$TSM_FAKE_DOCKER" = fail ] && exit 1
-case "$1" in
-  ps) echo fake-container-1 ;;
-  inspect) printf '/var/lib/elsewhere\n%s\n' "$TSM_FAKE_DOCKER" ;;
-esac
-SH
-chmod +x "$FB/docker"
 sD=dddd0001-sdea-4000-8000-0000000000d1;   iD="$(mks "$sD")"          # POSITIVE CONTROL: dead, must move
 sL=dddd0002-sliv-4000-8000-0000000000d2;   iL="$(mks "$sL")"          # live session record, idle (old everything)
 sC=dddd0003-scwd-4000-8000-0000000000d3;   iC="$(mks "$sC")"          # a process has its cwd inside s/<id>
@@ -412,7 +430,7 @@ now_ts="$(date -u -d '+1 hour' +%Y-%m-%dT%H:%M:%S.000Z)"
 old "$P7/$PJ/$sL.jsonl"
 grep -qa "$sE" "/proc/$p7_env/environ" && ! grep -qa "$iE" "/proc/$p7_env/environ" "/proc/$p7_env/cmdline" \
   && ok "precondition: the environ helper names the session id only, never the scratch id" || no "precondition s env" ""
-run7() { PATH="$FB:$PATH" TSM_TEST_ROOT=1 python3 -I "$M" --root "$R7" --projects "$P7" --sessions "$S7" --archive "$A" \
+run7() { TSM_TEST_ROOT=1 python3 -I "$M" --root "$R7" --projects "$P7" --sessions "$S7" --archive "$A" \
   --log "$W/m7.log" --min-age-h "$MA" "$@"; }
 out="$(TSM_FAKE_DOCKER=fail run7 --notes "$NT7")"; rc=$?
 [ "$rc" = 0 ] && grep -q "SKIP 's/$iD': docker mounts cannot be read" <<<"$out" && ! grep -q "WOULD MOVE 's/" <<<"$out" \
@@ -486,6 +504,87 @@ try:
 finally:
     os.chmod(sys.argv[2] + "/a/locked", 0o700)' "$W/unr")"
 [ "$unr" = None ] && ok "a subtree that cannot be listed gives no write age, never 'old'" || no "unlistable age" "$unr"
+
+echo "== 10. a session's own directory <root>/<project>/<session>/ passes the same checks as a scratchpad"
+R8="$W/root8"; P8="$W/projects8"; S8="$W/sessions8"; N8="$W/notes8"; mkdir -p "$P8/$PJ" "$S8" "$N8"
+u() { printf 'eeee%04d-aaaa-4000-8000-0000000000e1' "$1"; }
+mk8() { mkdir -p "$R8/$PJ/$(u "$1")/scratchpad"; echo "data $1" > "$R8/$PJ/$(u "$1")/scratchpad/f.txt"; : > "$P8/$PJ/$(u "$1").jsonl"; old "$P8/$PJ/$(u "$1").jsonl"; }
+run8() { TSM_TEST_ROOT=1 python3 -I "$M" --root "$R8" --projects "$P8" --sessions "$S8" --archive "$A" --notes "$N8" --log "$W/m8.log" --min-age-h "$AGE" "$@" 2>&1; }
+gone8() { [ ! -e "$R8/$PJ/$(u "$1")" ] && [ -f "$A/$day/$PJ/$(u "$1")/scratchpad/f.txt" ]; }
+kept8() { [ -f "$R8/$PJ/$(u "$1")/scratchpad/f.txt" ] && [ ! -e "$A/$day/$PJ/$(u "$1")" ] && grep -q "SKIP '$PJ/$(u "$1")': $2" <<<"$out"; }
+for i in 1 2 3 4 5 6 7; do mk8 "$i"; done                 # 1 is the positive control
+new "$R8/$PJ/$(u 2)/scratchpad/f.txt"                      # 2: something in it was written lately
+live8=eeee9999-aaaa-4000-8000-0000000000e1                 # a live session; its transcript names 3 now, and 5 only long ago
+timeout 600 sleep 600 & p8=$!; helpers+=("$p8"); printf '{"pid":%s,"sessionId":"%s"}\n' "$p8" "$live8" > "$S8/$p8.json"
+# The entry about 3 also holds an older time, in the result of a tool: the newest time in it counts. 6 is named by this
+# script's own output only. The last line is still being written.
+{ printf '{"type":"user","sessionId":"%s","toolUseResult":{"timestamp":"%s"},"text":"cd %s","timestamp":"%s"}\n' "$live8" "$old_ts" "$R8/$PJ/$(u 3)" "$now_ts"
+  printf '{"type":"user","sessionId":"%s","timestamp":"%s","text":"cat %s/x"}\n' "$live8" "$old_ts" "$(u 5)"
+  printf '{"type":"user","timestamp":"%s","out":"2026-01-01T00:00:00Z WOULD MOVE '"'%s'"' (8.0K) -> '"'/a/%s'"'\\n2026-01-01T00:00:00Z end dry-run: would move 1"}\n' "$now_ts" "$PJ/$(u 6)" "$(u 6)"
+  printf '{"type":"user","timestamp":"%s","te' "$now_ts"; } > "$P8/$PJ/$live8.jsonl"
+printf 'State: paused, resume %s\n' "$(u 4)" > "$N8/unit.md"; old "$N8/unit.md"
+MT="$R8/$PJ/$(u 7)/scratchpad"                             # 7: a container bind-mounts a directory in it
+settle
+out="$(TSM_FAKE_DOCKER=fail run8)"; a="$(grep -c 'docker mounts cannot be read' <<<"$out")"
+out="$(run8 --notes "$W/no-such-dir")"; b="$(grep -c 'notes cannot be read' <<<"$out")"
+[ "$a" -ge 4 ] && [ "$b" = 7 ] && ! grep -q 'WOULD MOVE' <<<"$out" && ok "a docker that cannot be asked and a notes directory that cannot be read stop every move here too" || no "fail closed" "$a $b $out"
+out="$(TSM_FAKE_DOCKER="$MT" run8 --apply)"; rc=$?
+[ "$rc" = 0 ] && gone8 1 && ok "POSITIVE CONTROL: the dead session moved" || no "plain session" "rc=$rc $out"
+kept8 2 'last write under it' && ok "a write in the session's directory since the age keeps it" || no "recent write" "$(grep "$(u 2)" <<<"$out")"
+kept8 3 "a live session's transcript names it" && ok "a live session's transcript naming the directory lately keeps it" || no "named" "$(grep "$(u 3)" <<<"$out")"
+kept8 4 'a note in' && ok "a note naming the session id keeps it" || no "noted" "$(grep "$(u 4)" <<<"$out")"
+kept8 7 'a container bind-mounts' && ok "a container's bind mount keeps it" || no "container" "$(grep "$(u 7)" <<<"$out")"
+gone8 5 && gone8 6 && ok "control: named only long ago, or only by this script's own output: moves" || no "old mention" "$(grep -E "$(u 5)|$(u 6)" <<<"$out")"
+ln="$(load '
+w = frozenset([sys.argv[2], "odd \"name"]); t = os.path.join(sys.argv[3], "p", "live.jsonl"); os.makedirs(os.path.dirname(t)); seen = {}
+def add(text):
+    with open(t, "a") as f: f.write(text)
+def named(): return sorted(m.live_named({"live": 1}, sys.argv[3], 1, w, seen))
+add("no mention\n"); r = [named()]
+add("a cut " + sys.argv[2][:20]); r.append(named())
+add(sys.argv[2][20:] + "\n"); r.append(named())
+add("{\"cwd\":\"/x/odd \\\"name/y\"}\n"); r.append(named())
+print(r == [[], [], [sys.argv[2]], sorted(w)])' "$(u 1)" "$W/ln")"
+[ "$ln" = True ] && ok "a transcript that grows during the run is read on from where it ended, a half-written line again" || no "transcript tail" "$ln"
+# The same checks again after the rename to the quarantine name: here a write arrives in between.
+mk8 8; mk8 9; settle
+out="$(TSM_TEST_ROOT=1 load 'real = m.rename_noreplace
+def rename(a, b):
+    real(a, b)
+    if b.endswith("/.tsm-moving." + sys.argv[2]):
+        os.utime(b + "/scratchpad/f.txt", (2**32, 2**32))
+m.rename_noreplace = rename
+sys.exit(m.main(sys.argv[3:]))' "$(u 8)" --root "$R8" --projects "$P8" --sessions "$S8" --archive "$A" --notes "$N8" --log "$W/m8.log" --min-age-h "$AGE" --apply 2>&1)"
+kept8 8 'last write under it .* (after the rename; put back)' && gone8 9 && ok "a write between the check and the rename: put back; the next one moves" || no "after rename" "$(grep -E "$(u 8)|$(u 9)" <<<"$out")"
+
+echo "== 11. what cannot be looked into keeps everything"
+mk8 10
+python3 -I -c 'import ctypes, time
+c = ctypes.CDLL(None); c.prctl(15, b"tsm-closed-dmn", 0, 0, 0); c.prctl(4, 0, 0, 0, 0); time.sleep(120)' & pb=$!; helpers+=("$pb")
+settle
+[ "$(cat "/proc/$pb/comm")" = tsm-closed-dmn ] && ! readlink "/proc/$pb/cwd" >/dev/null 2>&1 && ok "precondition: a process of this user hides its cwd" || no "precondition closed process" "$(ls -l "/proc/$pb/cwd" 2>&1)"
+out="$(run8 --apply)"
+kept8 10 "pid $pb (tsm-closed-dmn) may use it: its environ, cwd, fd, ns/mnt cannot be read" && ok "a process that cannot be read may use any directory: nothing moves" || no "closed process" "$out"
+out="$(TMP_SCRATCH_UNREADABLE_OK="$TMP_SCRATCH_UNREADABLE_OK,tsm-closed-dmn" run8)"
+grep -q "WOULD MOVE '$PJ/$(u 10)'" <<<"$out" && ok "... unless TMP_SCRATCH_UNREADABLE_OK names it" || no "named closed process" "$out"
+d="$(load 'f = m.conf.DEFAULTS["TMP_SCRATCH_UNREADABLE_OK"].split(",")
+p = [{"pid": 1, "comm": c, "missing": ["cwd"]} for c in ("systemd", "(sd-pam)", "sshd", "ssh-agent")]
+print(m.checks.blind_reason(p, f), bool(m.checks.blind_reason(p, ["none"])))')"
+[ "$d" = "None True" ] && ok "the default names the login and key daemons of an ordinary host; \"none\" exempts nobody" || no "default exemptions" "$d"
+kill "$pb" 2>/dev/null; wait "$pb" 2>/dev/null
+# lsof: rc 1 is its answer for "nothing open" and for an error; only the error prints a text.
+LB="$W/lsofbin"; mkdir -p "$LB"
+fake_lsof() { printf '#!/bin/sh\n%s\n' "$1" > "$LB/lsof"; chmod +x "$LB/lsof"; out="$(PATH="$LB:$PATH" run8)"; }
+fake_lsof 'echo "lsof: no such process table" >&2; exit 1'
+kept8 10 'lsof rc 1: lsof: no such process table' && ok "an lsof that fails with rc 1 and an error text is no 'nothing open'" || no "lsof error" "$out"
+fake_lsof 'exit 1'; grep -q "WOULD MOVE '$PJ/$(u 10)'" <<<"$out" && ok "control: rc 1 without a text is" || no "lsof control" "$out"
+# No docker client: no containers, unless a daemon's socket says otherwise. PATH holds nothing but lsof here.
+NB="$W/nodocker"; mkdir -p "$NB"; ln -s "$(command -v lsof)" "$NB/lsof"; : > "$W/docker.sock"
+nodocker() { TSM_TEST_ROOT=1 DOCKER_HOST="$2" load 'os.environ["PATH"] = sys.argv[2]; m.checks.DOCKER_SOCKETS = (sys.argv[3],)
+sys.exit(m.main(sys.argv[4:]))' "$NB" "$1" --root "$R8" --projects "$P8" --sessions "$S8" --archive "$A" --notes "$N8" --log "$W/m8.log" --min-age-h "$AGE" 2>&1; }
+out="$(nodocker "$W/no.sock" "")"; grep -q "WOULD MOVE '$PJ/$(u 10)'" <<<"$out" && ok "a host without docker: no containers, the session may move" || no "no docker" "$out"
+out="$(nodocker "$W/docker.sock" "")"; kept8 10 'docker mounts cannot be read' && out="$(nodocker "$W/no.sock" tcp://127.0.0.1:1)" && kept8 10 'docker mounts cannot be read' \
+  && ok "a docker socket or DOCKER_HOST without a client on PATH: docker cannot be asked, nothing moves" || no "docker socket" "$out"
 
 printf '\ntmp-scratch-mover: %d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ] && [ "$pass" -gt 0 ]

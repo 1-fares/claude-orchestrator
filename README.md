@@ -1049,9 +1049,12 @@ fail. Three parts deal with that:
 - **The mover.** When `/tmp` enters WARN or FREEZE the watchdog starts
   [`bin/tmp-scratch-mover.py --apply`](./bin/tmp-scratch-mover.py), which moves the
   scratch of dead sessions to an archive on disk and never deletes. A session
-  moves only when its transcript is a day old and no process, open file, live
-  session record, container mount or note still refers to it; the header lists
-  every condition. Without `--apply` it prints what it would move and why the rest
+  moves only when its transcript is a day old, nothing in it was written for as
+  long, and no process, open file, live session (its record or its transcript),
+  mount, docker container or note still refers to it; the header lists every
+  condition. Whatever cannot be read or asked (a docker that does not answer, a
+  process that hides its files) keeps everything in place, and the log says so.
+  Without `--apply` it prints what it would move and why the rest
   stays. A band held for two hours sends one bus task to the orchestrator.
 - **Retention.** [`bin/aside-retention.py`](./bin/aside-retention.py) lists what has
   been in the archive, or in the directory where roles set large scratch aside by
@@ -1081,9 +1084,10 @@ stands in for a bad value:
 | `TMP_ARCHIVE_DIR` | `$TEAM_DIR/tmp-archive` | where dead sessions' scratch goes; inside the run dir it is removed with it by `reset.sh` |
 | `TMP_ASIDE_DIR` | `$TEAM_DIR/tmp-aside` | where roles set scratch aside, as `<role>/<entry>/` |
 | `TMP_MOVER_PROJECTS_DIR`, `TMP_MOVER_SESSIONS_DIR` | `~/.claude/projects`, `~/.claude/sessions` | Claude Code's transcripts and live session records |
-| `TMP_MOVER_NOTES` | `tasks/`, `$TEAM_DIR`, `$TEAM_DIR/handoff` | notes whose mention of a scratchpad keeps it |
-| `TMP_MOVER_MIN_AGE_H` | 24 | hours a session must have been idle |
+| `TMP_MOVER_NOTES` | `tasks/`, `$TEAM_DIR`, `$TEAM_DIR/handoff` | notes whose mention of a session or scratchpad keeps it |
+| `TMP_MOVER_MIN_AGE_H` | 24 | hours a session and its scratch must have been idle |
 | `TMP_MOVER_MAX_ARCHIVE_PCT` | 84 | no move takes the archive's file system to this used percentage |
+| `TMP_SCRATCH_UNREADABLE_OK` | `systemd`, `sshd`, `ssh-agent` and similar | processes that hide their cwd and files and may run all the same; any other one that does keeps everything in place |
 | `ASIDE_RETENTION_DAYS`, `ASIDE_RETENTION_GRACE_H` | 7, 24 | age before the ask; hours between the ask and the removal |
 | `ASIDE_RETENTION_ASK_MAX_CHARS` | 3000 | a longer ask names a list file instead |
 

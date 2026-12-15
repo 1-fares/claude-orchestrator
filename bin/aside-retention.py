@@ -550,7 +550,7 @@ def main(argv):
             elif age_now <= DAYS:
                 reason = "no longer older than %d days" % DAYS
         if reason is None:
-            procs, _unreadable = checks.scan_processes(os.getuid(), os.getpid())
+            procs = checks.scan_processes(os.getuid(), os.getpid(), SETTINGS["TMP_SCRATCH_UNREADABLE_OK"].split(","))
             reason = checks.mount_reason(path, procs)
         if reason is not None:
             skipped.append((path, reason))

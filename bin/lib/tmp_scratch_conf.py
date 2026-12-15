@@ -27,6 +27,7 @@ DEFAULTS = {
     "TMP_MOVER_NOTES": "",
     "TMP_MOVER_MIN_AGE_H": "24",
     "TMP_MOVER_MAX_ARCHIVE_PCT": "84",
+    "TMP_SCRATCH_UNREADABLE_OK": "systemd,(sd-pam),sshd,sshd-session,ssh-agent,gpg-agent,scdaemon,gnome-keyring-d",
     "ASIDE_RETENTION_DAYS": "7",
     "ASIDE_RETENTION_GRACE_H": "24",
     "ASIDE_RETENTION_ASK_MAX_CHARS": "3000",

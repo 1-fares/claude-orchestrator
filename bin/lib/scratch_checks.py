@@ -10,6 +10,7 @@ import re
 import shutil
 import stat
 import subprocess
+import time
 
 
 def _unescape(field):
@@ -101,77 +102,71 @@ def _gone(pid):
         return True
 
 
-def scan_processes(uid, self_pid):
-    """Snapshot of every process owned by uid: pid, comm, mount namespace, cmdline, cwd, environ, fd targets.
-
-    A process that vanishes mid-read is dropped. Unreadable fields are recorded in `unreadable` so the run can say
-    which processes it could not see into (systemd --user and sd-pam are not dumpable)."""
-    procs, unreadable = [], []
+def scan_processes(uid, self_pid, fine=()):
+    """Snapshot of every process owned by uid: pid, comm, mount namespace, the readable ones of cmdline, environ, cwd
+    and fd targets ("blobs"), and what could not be read ("missing"; see blind_reason, also for `fine`). One that ends
+    mid-read is dropped: it holds nothing any more. A starting or ending process hides its files for an instant, so one
+    that cannot be read is read again before it counts as such."""
+    procs = []
     real = {}   # realpaths already resolved in this scan: processes share most of their environment
     for name in os.listdir("/proc"):
-        if not name.isdigit():
-            continue
-        pid = int(name)
-        if pid == self_pid:
+        if not name.isdigit() or int(name) == self_pid:
             continue
         base = f"/proc/{name}"
         try:
             if os.stat(base).st_uid != uid:
                 continue
+            for wait in (0.05, 0.05, 0.1, 0.2, 0):
+                comm = _read(f"{base}/comm").decode("utf-8", "replace").strip()
+                blobs, missing = _read_process(base)
+                if not missing or comm in fine or _gone(name):
+                    break
+                time.sleep(wait)
         except OSError:
             continue
-        rec = {"pid": pid, "comm": "", "blobs": []}
-        missing = []
-        try:
-            rec["comm"] = _read(f"{base}/comm").decode("utf-8", "replace").strip()
-        except OSError:
-            pass
+        if missing and _gone(name):
+            continue
         for field in ("cmdline", "environ"):
-            try:
-                rec["blobs"].append((field, _read(f"{base}/{field}")))
-            except FileNotFoundError:
-                rec = None
-                break
-            except OSError:
-                missing.append(field)
-        if rec is None:
-            continue
-        try:
-            rec["mntns"] = os.readlink(f"{base}/ns/mnt")
-        except OSError:
-            rec["mntns"] = None
-        try:
-            rec["blobs"].append(("cwd", os.fsencode(os.readlink(f"{base}/cwd"))))
-        except FileNotFoundError:
-            continue
-        except OSError:
-            missing.append("cwd")
-        try:
-            fds = os.listdir(f"{base}/fd")
-            targets = []
-            for fd in fds:
-                try:
-                    targets.append(os.fsencode(os.readlink(f"{base}/fd/{fd}")))
-                except OSError:
-                    pass
-            rec["blobs"].append(("fd", b"\0".join(targets)))
-        except FileNotFoundError:
-            continue
-        except OSError:
-            missing.append("fd")
-        cwd = next((b for f, b in rec["blobs"] if f == "cwd"), None)
-        for field in ("cmdline", "environ"):
-            blob = next((b for f, b in rec["blobs"] if f == field), None)
-            if blob:
-                res, capped = resolved_paths(blob, cwd, field, real)
+            if blobs.get(field):
+                res, capped = resolved_paths(blobs[field], blobs.get("cwd"), field, real)
                 if res:
-                    rec["blobs"].append((field + " via link", res))
+                    blobs[field + " via link"] = res
                 if capped:
                     missing.append(f"{field} links past {_MAX_RESOLVE}")
-        if missing:
-            unreadable.append((pid, rec["comm"], missing))
-        procs.append(rec)
-    return procs, unreadable
+        procs.append({"pid": int(name), "comm": comm, "mntns": blobs.pop("ns/mnt", b"").decode() or None,
+                      "blobs": list(blobs.items()), "missing": missing})
+    return procs
+
+
+def _read_process(base):
+    """({field: bytes}, [fields that could not be read])."""
+    def fds():
+        targets = []
+        for fd in os.listdir(f"{base}/fd"):
+            try:
+                targets.append(os.fsencode(os.readlink(f"{base}/fd/{fd}")))
+            except FileNotFoundError:   # closed since the listing
+                pass
+        return b"\0".join(targets)
+    blobs, missing = {}, []
+    for field, get in (("cmdline", lambda: _read(f"{base}/cmdline")), ("environ", lambda: _read(f"{base}/environ")),
+                       ("cwd", lambda: os.fsencode(os.readlink(f"{base}/cwd"))), ("fd", fds),
+                       ("ns/mnt", lambda: os.fsencode(os.readlink(f"{base}/ns/mnt")))):
+        try:
+            blobs[field] = get()
+        except OSError:
+            missing.append(field)
+    return blobs, missing
+
+
+def blind_reason(procs, fine):
+    """None when every process in procs could be read; else a reason naming the first that could not and is not in
+    `fine` (process names, TMP_SCRATCH_UNREADABLE_OK): its cwd, files or environment may name any directory."""
+    for p in procs:
+        if p["missing"] and p["comm"] not in fine:
+            return "pid %d (%s) may use it: its %s cannot be read (TMP_SCRATCH_UNREADABLE_OK names the processes this is fine for)" % (
+                p["pid"], p["comm"], ", ".join(p["missing"]))
+    return None
 
 
 _BETWEEN_PATHS = re.compile(rb"[\0\s'\"=:;,]+")
@@ -215,7 +210,7 @@ def resolved_paths(blob, cwd, field="cmdline", cache=None):
     answers of one scan; a later scan starts with a new one, so a link changed in between is seen.
 
     LIMIT: at most _MAX_RESOLVE (4000) candidates per blob are resolved; capped=True says more were present, and the
-    run's start line names that process (a link named only past the cap is not seen)."""
+    process then counts as one that could not be read whole."""
     out = []
     cache = {} if cache is None else cache
     cands = path_candidates(blob, field)
@@ -254,6 +249,7 @@ def referencing(procs, session):
 
 def lsof_holders(path):
     """None if nothing holds a file under path; else a short description. An lsof that cannot run is a holder.
+    lsof exits 1 both for "nothing open" and for an error; only the error prints a text (-w silences its warnings).
     -n -P: no address or port lookups; they change no answer here and can take tens of seconds."""
     try:
         r = subprocess.run(["lsof", "-n", "-P", "-w", "-F", "pc", "+D", path], stdin=subprocess.DEVNULL,
@@ -264,13 +260,19 @@ def lsof_holders(path):
     pids = [l[1:] for l in out.splitlines() if l.startswith("p")]
     if pids:
         return "lsof pid " + ",".join(pids[:5]) + ("..." if len(pids) > 5 else "")
-    if r.returncode not in (0, 1):
-        return f"lsof rc {r.returncode}"
+    err = r.stderr.decode("utf-8", "replace").strip().partition("\n")[0]
+    if r.returncode not in (0, 1) or err:
+        return f"lsof rc {r.returncode}{': ' + err[:200] if err else ''}"
     return None
 
 
+DOCKER_SOCKETS = ("/var/run/docker.sock", "/run/docker.sock", "/run/user/%d/docker.sock" % os.getuid(),
+                  "~/.docker/run/docker.sock", "~/.docker/desktop/docker.sock")
+
+
 def docker_mount_sources():
-    """Real paths of every bind-mount source of every container (running or not); None when docker cannot be read.
+    """Real paths of every bind-mount source of every docker container (running or not); None when docker cannot be
+    asked. A host with neither a docker client nor a docker socket has no containers: [].
 
     A container runs as another uid, so neither the /proc scan nor lsof sees it hold a file it bind-mounts
     from a scratchpad; moving the source makes docker re-create it as an empty root-owned dir on the next start."""
@@ -285,9 +287,22 @@ def docker_mount_sources():
                            stdin=subprocess.DEVNULL, capture_output=True, timeout=120)
         if r.returncode != 0:
             return None
+    except FileNotFoundError:   # no client on PATH (cron's is short): no docker only if no daemon's socket is there either
+        there = os.environ.get("DOCKER_HOST") or any(os.path.lexists(os.path.expanduser(p)) for p in DOCKER_SOCKETS)
+        return None if there else []
     except (OSError, subprocess.TimeoutExpired):
         return None
     return [os.path.realpath(l) for l in r.stdout.decode("utf-8", "surrogateescape").splitlines() if l.strip()]
+
+
+def container_reason(path, sources):
+    """Why the directory path may not be touched given docker_mount_sources()'s answer, or None. A container that
+    mounts a directory ABOVE path is not counted: one that mounts / (a monitoring agent) would stop every move."""
+    if sources is None:
+        return "docker mounts cannot be read (docker ps/inspect failed)"
+    real = os.path.realpath(path)
+    bound = [m for m in sources if m == real or m.startswith(real + "/")]
+    return f"a container bind-mounts {bound[0]!r}" if bound else None
 
 
 _STATX_BTIME = 0x800          # include/uapi/linux/stat.h

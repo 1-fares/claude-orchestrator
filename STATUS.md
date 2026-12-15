@@ -110,7 +110,8 @@ poller if one dies.
   never deletes; a band held two hours becomes one task for the orchestrator.
   `bin/aside-retention.py` (cron) asks each owner once about old archived or
   set-aside scratch; removal is opt-in (`--delete`). The mover needs `lsof` and
-  Linux's `/proc`; without `lsof` it moves nothing.
+  Linux's `/proc`; without `lsof`, or with a docker client or socket that does not
+  answer, it moves nothing. A host without docker is fine.
 
 **Tiered model policy + token economy.** `model_for()` is a judgment-density tier
 table (top tier for orchestrator / communicator / reviewers / testers /

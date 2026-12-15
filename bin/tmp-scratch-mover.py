@@ -9,38 +9,40 @@ filesystem still has room. bin/disk-tmp-watchdog.sh reports the band; this scrip
 SETTINGS. config/tmp-scratch.conf (deployment copy first; see bin/lib/tmp_scratch_conf.py): TMP_SCRATCH_ROOT (default
 /tmp/claude-<uid>, the uid from id -u), TMP_ARCHIVE_DIR (default $TEAM_DIR/tmp-archive), TMP_MOVER_PROJECTS_DIR and
 TMP_MOVER_SESSIONS_DIR (default ~/.claude/projects and ~/.claude/sessions), TMP_MOVER_NOTES, TMP_MOVER_MIN_AGE_H (24),
-TMP_MOVER_MAX_ARCHIVE_PCT (84). The options below override them.
+TMP_MOVER_MAX_ARCHIVE_PCT (84), TMP_SCRATCH_UNREADABLE_OK. The options below override them.
 
-WHAT. For each directory <root>/<project>/<session>/ (exactly two levels under the root, neither a symlink), move it to
-<archive>/<YYYY-MM-DD>/<project>/<session>/ only when ALL of these hold:
-  1. the transcript <projects>/<project>/<session>.jsonl exists and is older than --min-age-h hours;
-  2. no process of this uid (other than this one) names <session> in its cmdline, its cwd, its environ, or an open fd,
-     also through a symlink (environ is what catches a process whose notification sink or log variable points into
-     the scratchpad, for example an orphaned throwaway tmux server that can still page);
-  3. no live Claude Code session record (<sessions>/<pid>.json of a live pid) names <session>;
-  4. `lsof +D <dir>` lists nothing (run as this uid it sees only this uid's processes, like the scan above). An lsof
-     that cannot run is a skip, never a pass;
-  5. nothing is mounted in <dir>, and no mount elsewhere shows a part of it (mv would delete the mounted files, or the
+WHAT. Two layouts are handled, each exactly two levels under the root, neither level a symlink:
+  <root>/<project>/<session>/   a session's scratch; <project> has a directory of that name under <projects>;
+  <root>/s/<id>/                a per-session scratchpad, where <id> is NOT the session id but scratch_id(session id) =
+                                the first 16 hex digits of sha256(session id), as an integer, modulo 10**12,
+                                zero-padded to 12 digits (handled when <projects>/s does not exist). Its session is the
+                                one transcript that maps to <id>; none or several = unknown owner: skip.
+A directory moves to the same two names under <archive>/<YYYY-MM-DD>/ only when ALL of these hold, in both layouts.
+What cannot be read or asked is a skip, never a pass:
+  1. the session's transcript <projects>/<project>/<session>.jsonl exists and is older than --min-age-h hours;
+  2. no live Claude Code session record (<sessions>/<pid>.json of a live pid) names <session>;
+  3. no process of this uid (other than this one) names <session> or <id> in its cmdline, its cwd, its environ, or an
+     open fd, also through a symlink (environ is what catches a process whose notification sink or log variable
+     points into the scratchpad, for example an orphaned throwaway tmux server that can still page);
+  4. every process of this uid could be read for check 3, but for those named in TMP_SCRATCH_UNREADABLE_OK (the login
+     and key daemons whose cwd, files and environment the kernel hides from their own user on every host);
+  5. nothing is mounted in it, and no mount elsewhere shows a part of it (mv would delete the mounted files, or the
      files that the other mount shows). The mount tables read are this process's own and those of this uid's
-     processes in other mount namespaces; one that cannot be read is a skip.
-SCRATCHPADS. Claude Code also keeps a per-session scratchpad at <root>/s/<id>/, where <id> is NOT the session id but
-scratch_id(session id) = the first 16 hex digits of sha256(session id), as an integer, modulo 10**12, zero-padded to
-12 digits. <root>/s is handled when <projects>/s does not exist. An <id> moves only when ALL hold:
-  a. exactly one transcript <projects>/<project>/<session>.jsonl maps to <id> (none or several = unknown owner: skip);
-  b. that transcript is older than --min-age-h, and <session> has no live Claude Code session record;
-  c. no process of this uid names <id> or <session> (as in 2), and lsof +D lists nothing;
-  d. no live session's transcript names s/<id> in an entry newer than --min-age-h (a session continued after /clear
-     works in an older session's scratchpad and names nothing of it in /proc);
-  e. no *.md file in a notes directory (--notes) names s/<id>, whatever its age;
-  f. no docker container (running or not) bind-mounts a path under it (a container runs as another uid, so neither
-     the /proc scan nor lsof sees it); a docker that cannot be asked stops every s/<id> move;
-  g. nothing under <root>/s/<id> changed (the larger of mtime and ctime of any entry, the dir itself included) in the
-     last --min-age-h hours: tar, cp -p, rsync -a and touch -d write files with an old mtime, but ctime cannot be set
-     back.
-The destination is <archive>/<YYYY-MM-DD>/s/<id>/.
+     processes in other mount namespaces;
+  6. no live session's transcript names it in an entry newer than --min-age-h (a session continued after /clear works
+     in an older session's scratchpad and names nothing of it in /proc). A session directory is named by its session
+     id, a scratchpad by s/<id>. This script's own output lines in a transcript do not count;
+  7. no *.md file in a notes directory (--notes) names it, whatever its age;
+  8. no docker container (running or not) bind-mounts a path under it: a container runs as another uid, so neither
+     the /proc scan nor lsof sees it. No docker client and no docker socket on the host means no containers;
+  9. nothing in it changed (the larger of mtime and ctime of any entry, the dir itself included) in the last
+     --min-age-h hours: tar, cp -p, rsync -a and touch -d write files with an old mtime, but ctime cannot be set back;
+ 10. `lsof +D` lists nothing under it (it sees only this uid's processes, like the scan above).
+LIMITS. Processes of other users, a container that mounts a directory above the scratch, and container engines other
+than docker are not seen.
 
-Each check runs again immediately before the move, the mounts last. A mode-000 directory inside is set u+rwx first (a cross-filesystem
-mv can neither copy nor remove it otherwise); if the session is then skipped, the old modes are put back.
+Each check runs again immediately before the move and once more after the rename described below, the mounts last.
+A mode-000 directory inside is set u+rwx first (a cross-filesystem mv can neither copy nor remove it otherwise); if the session is then skipped, the old modes are put back.
 
 NEVER DELETES. No delete call exists in this file. Before anything is copied: every entry must be owned by this uid
 and readable (so the copy cannot fail part-way), and the archive filesystem must stay below --max-archive-pct. Then
@@ -67,6 +69,7 @@ import argparse
 import json
 import datetime
 import fcntl
+import functools
 import os
 import re
 import stat
@@ -292,7 +295,7 @@ SCRATCH = "s"
 
 
 def scratch_id(session):
-    """Claude Code's scratchpad dir name for a session id (see SCRATCHPADS in the module doc)."""
+    """Claude Code's scratchpad dir name for a session id (see WHAT in the module doc)."""
     import hashlib
     return "%012d" % (int(hashlib.sha256(session.encode("utf-8", "surrogateescape")).hexdigest()[:16], 16) % 10**12)
 
@@ -318,9 +321,10 @@ def scratch_owners(projects):
     return out
 
 
-def newest_write_age_h(top, mtime_only=()):
+def newest_write_age_h(top, mtime_only=(), closed=False):
     """Hours since the newest change of any entry under top (top included): max(mtime, ctime), walked with lstat,
-    links not followed; None when any part cannot be read (an unread subtree is never taken as old).
+    links not followed; None when any part cannot be read (an unread subtree is never taken as old). closed=True passes
+    over what a directory's mode hides: for the first look only, since the check runs again once closed_dirs opened it.
 
     tar, cp -p, rsync -a, curl -R and touch -d write files with an OLD mtime, so mtime alone called a
     tree written one second ago 120 h old; ctime cannot be set back. Paths in mtime_only count by mtime alone: the
@@ -332,12 +336,16 @@ def newest_write_age_h(top, mtime_only=()):
         return st.st_mtime if os.path.normpath(path) in skip_c else max(st.st_mtime, st.st_ctime)
 
     def _raise(e):
-        raise e
+        if not (closed and isinstance(e, PermissionError)):
+            raise e
     try:
         newest = stamp(top)
         for dp, dns, fns in os.walk(top, onerror=_raise):
             for n in dns + fns:
-                newest = max(newest, stamp(os.path.join(dp, n)))
+                try:
+                    newest = max(newest, stamp(os.path.join(dp, n)))
+                except OSError as e:
+                    _raise(e)
     except OSError:
         return None
     return (time.time() - newest) / 3600.0
@@ -347,15 +355,34 @@ _TS = re.compile(rb'"timestamp":"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)')
 # Any mention counts, with or without the root, followed by anything but a digit ("ls .../s/<id>",
 # "cd s/<id>; ls", a JSON quote or \\n). A wider match only adds skips.
 _SCRATCH_REF = re.compile(rb"(?<![A-Za-z0-9_])s/(\d{12})(?![0-9])")
+_SESSION_ID = re.compile(rb"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
+# This script's own lines, as a transcript holds them after a session ran it: they name every directory, and would
+# keep each one for --min-age-h after any dry run in a session.
+_OWN_LINE = re.compile(rb"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ (?:SKIP|WOULD MOVE|WOULD RECOVER|MOVED|RECOVERED|FAIL) .*?(?:\\n|\"|$)")
 
 
-def live_named_ids(owners, projects, min_age_h):
-    """Scratch ids that a LIVE session's transcript names in an entry newer than min_age_h; None when a live session's
-    transcript cannot be read.
+@functools.lru_cache(maxsize=1)
+def _odd_names(wanted):
+    return [n for n in wanted if not _SESSION_ID.fullmatch(os.fsencode(n)) and not re.fullmatch(r"\d{12}", n)]
+
+
+def names_in(data, wanted):
+    """Those of the directory names in `wanted` (a frozenset) that a piece of a transcript or a note names: an <id> as
+    s/<id>, a session by its id alone, any other name as it is or JSON-escaped."""
+    found = {i.decode() for i in _SCRATCH_REF.findall(data)} | {i.decode() for i in _SESSION_ID.findall(data)}
+    return (found & wanted) | {n for n in _odd_names(wanted)
+                               if os.fsencode(n) in data or json.dumps(n)[1:-1].encode() in data}
+
+
+def live_named(owners, projects, min_age_h, wanted, seen):
+    """Directories of `wanted` that a LIVE session's transcript names in an entry newer than min_age_h (names_in); None when a live
+    session's transcript cannot be read.
 
     After /clear (or in a successor session) a live process works on, and its transcript names, an OLDER
     session's s/<id>/; nothing in /proc carries that id. Only recent entries count, so an id quoted once in a report
-    stops blocking a day later. An entry without a readable timestamp counts as recent."""
+    stops blocking a day later; an entry is as new as the newest timestamp in it, and one without a readable timestamp
+    counts as recent. seen (kept by the caller for one run) holds how far each transcript was read and the names found
+    so far: it is asked again before every move, and only what was appended since is read then."""
     paths = []
     try:
         plist = os.listdir(projects)
@@ -366,36 +393,35 @@ def live_named_ids(owners, projects, min_age_h):
             t = os.path.join(projects, project, sid + ".jsonl")
             if os.path.isfile(t):
                 paths.append(t)
-    cutoff = time.time() - min_age_h * 3600.0
-    named = set()
+    cutoff = datetime.datetime.fromtimestamp(time.time() - min_age_h * 3600.0, datetime.timezone.utc)
+    cutoff = cutoff.strftime("%Y-%m-%dT%H:%M:%S").encode()
+    names = seen.setdefault("names", set())
     for t in paths:
         try:
             with open(t, "rb") as f:
+                st = os.fstat(f.fileno())
+                ino, at = seen.get(t, (None, 0))
+                if ino != st.st_ino or at > st.st_size:
+                    at = 0
+                f.seek(at)
                 for line in f:
-                    ids = _SCRATCH_REF.findall(line)
-                    if not ids:
-                        continue
-                    m = _TS.search(line)
-                    if m:
-                        try:
-                            ts = datetime.datetime.strptime(m.group(1).decode(), "%Y-%m-%dT%H:%M:%S").replace(
-                                tzinfo=datetime.timezone.utc).timestamp()
-                        except ValueError:
-                            ts = None
-                        if ts is not None and ts < cutoff:
-                            continue
-                    named.update(i.decode() for i in ids)
+                    stamps = _TS.findall(line)
+                    if not stamps or max(stamps) >= cutoff:
+                        names |= names_in(_OWN_LINE.sub(b"", line), wanted)
+                    if line.endswith(b"\n"):   # a line still being written is read again
+                        at += len(line)
+                seen[t] = (st.st_ino, at)
         except OSError:
             return None
-    return named
+    return names
 
 
-def notes_named_ids(dirs):
-    """Scratch ids named anywhere in <dir>/*.md for every dir in dirs; None when the list is empty or any dir cannot be
-    read.
+def notes_named(dirs, wanted):
+    """Directories of `wanted` named (names_in) anywhere in <dir>/*.md for every dir in dirs; None when the list is empty or any dir
+    cannot be read.
 
-    A brief or ledger entry of a paused or open unit can point into an s/<id>/ that a later session will read; such a
-    dir stays in /tmp while any note names it, whatever its age."""
+    A brief or ledger entry of a paused or open unit can point into a scratch dir that a later session will read; such
+    a dir stays in /tmp while any note names it, whatever its age."""
     if not dirs:
         return None
     named = set()
@@ -405,7 +431,7 @@ def notes_named_ids(dirs):
                 path = os.path.join(d, n)
                 if n.endswith(".md") and os.path.isfile(path):
                     with open(path, "rb") as f:
-                        named.update(i.decode() for i in _SCRATCH_REF.findall(f.read()))
+                        named |= names_in(f.read(), wanted)
     except OSError:
         return None
     return named
@@ -448,9 +474,9 @@ def main(argv):
                     help="Claude Code <pid>.json session records")
     ap.add_argument("--log", default=None, help="default <archive>/tmp-scratch-mover.log")
     ap.add_argument("--notes", action="append", default=None,
-                    help="a directory whose *.md files may name an s/<id>, which is then never moved (repeatable; "
-                         "default TMP_MOVER_NOTES, else the clone's tasks/, $TEAM_DIR and $TEAM_DIR/handoff; an "
-                         "unreadable one: no s/<id> moves)")
+                    help="a directory whose *.md files may name a session or an s/<id>, which is then never moved "
+                         "(repeatable; default TMP_MOVER_NOTES, else the clone's tasks/, $TEAM_DIR and "
+                         "$TEAM_DIR/handoff; an unreadable one: nothing moves)")
     ap.add_argument("--min-age-h", type=float, default=float(conf.number(settings, "TMP_MOVER_MIN_AGE_H")))
     ap.add_argument("--max-archive-pct", type=float,
                     default=conf.number(settings, "TMP_MOVER_MAX_ARCHIVE_PCT"),
@@ -517,7 +543,9 @@ def main(argv):
 
     mode = "apply" if a.apply else "dry-run"
     day = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
-    procs, unreadable = checks.scan_processes(a.uid, os.getpid())
+    fine = settings["TMP_SCRATCH_UNREADABLE_OK"].split(",")
+    procs = checks.scan_processes(a.uid, os.getpid(), fine)
+    unreadable = [(p["pid"], p["comm"], p["missing"]) for p in procs if p["missing"]]
     owners, unknown_owners = live_session_owners(a.sessions)
     if unknown_owners:
         # A live Claude process whose session record cannot be read could own any session: move nothing.
@@ -542,18 +570,21 @@ def main(argv):
     moved = skipped = failed = 0
     moved_bytes = 0
     sowners = scratch_owners(a.projects)
-    sstate = {}   # scratchpad-only facts, read on first need and again in each pre-move re-check
+    # Every directory this run may judge. One that appears later was just written, and is refused by name below.
+    wanted = frozenset(n for _dp, _dns, _f in [next(os.walk(e.path), ("", [], [])) for e in os.scandir(root)
+                                               if e.is_dir(follow_symlinks=False)] for n in _dns)
+    state, seen = {}, {}   # what transcripts, notes and docker say: read on first need and again in each pre-move check
 
-    def refresh_scratch_state():
-        sstate["named"] = live_named_ids(owners, a.projects, a.min_age_h)
-        sstate["notes"] = notes_named_ids(a.notes)
-        sstate["docker"] = checks.docker_mount_sources()
+    def refresh_state():
+        state["named"] = live_named(owners, a.projects, a.min_age_h, wanted, seen)
+        state["notes"] = notes_named(a.notes, wanted)
+        state["docker"] = checks.docker_mount_sources()
 
     for project in sorted(os.listdir(root)):
         pdir = os.path.join(root, project)
         if os.path.islink(pdir) or not os.path.isdir(pdir):
             continue
-        # <root>/s/<id>/: the per-session scratchpad layout (SCRATCHPADS in the module doc).
+        # <root>/s/<id>/: the per-session scratchpad layout (WHAT in the module doc).
         scratch = project == SCRATCH and not os.path.isdir(os.path.join(a.projects, project))
 
         def needles(name):
@@ -628,7 +659,7 @@ def main(argv):
                     skipped += 1
                     continue
 
-                def why_not(procs_now, path=src, mtime_only=()):
+                def why_not(procs_now, path=src, mtime_only=(), first=False):
                     if scratch:
                         own = sowners.get(session)
                         if own is None:
@@ -651,30 +682,29 @@ def main(argv):
                     mounted = checks.mount_reason(path, procs_now)
                     if mounted:
                         return mounted + tag
-                    if scratch:
-                        if "named" not in sstate:
-                            refresh_scratch_state()
-                        named, mounts = sstate["named"], sstate["docker"]
-                        if named is None:
-                            return "a live session's transcript cannot be read" + tag
-                        noted = sstate["notes"]
-                        if noted is None:
-                            return f"notes cannot be read ({':'.join(a.notes) or 'no notes directory'})" + tag
-                        if session in noted:
-                            return f"a note in {':'.join(a.notes)} names it" + tag
-                        if session in named:
-                            return f"a live session's transcript names it in the last {a.min_age_h:g}h" + tag
-                        if mounts is None:
-                            return "docker mounts cannot be read (docker ps/inspect failed)" + tag
-                        real = os.path.realpath(path)
-                        bound = [m for m in mounts if m == real or m.startswith(real + "/")]
-                        if bound:
-                            return f"a container bind-mounts {bound[0]!r}" + tag
-                        w = newest_write_age_h(path, mtime_only)
-                        if w is None:
-                            return "write times cannot be read under it" + tag
-                        if w < a.min_age_h:
-                            return f"last write under it {w:.1f}h ago" + tag
+                    blind = checks.blind_reason(procs_now, fine)
+                    if blind:
+                        return blind + tag
+                    if "named" not in state:
+                        refresh_state()
+                    if state["named"] is None:
+                        return "a live session's transcript cannot be read" + tag
+                    if state["notes"] is None:
+                        return f"notes cannot be read ({':'.join(a.notes) or 'no notes directory'})" + tag
+                    if session not in wanted:
+                        return "it appeared during this run" + tag
+                    if session in state["notes"]:
+                        return f"a note in {':'.join(a.notes)} names it" + tag
+                    if session in state["named"]:
+                        return f"a live session's transcript names it in the last {a.min_age_h:g}h" + tag
+                    bound = checks.container_reason(path, state["docker"])
+                    if bound:
+                        return bound + tag
+                    w = newest_write_age_h(path, mtime_only, closed=first)
+                    if w is None:
+                        return "write times cannot be read under it" + tag
+                    if w < a.min_age_h:
+                        return f"last write under it {w:.1f}h ago" + tag
                     try:
                         if not has_content(path):
                             return "empty (directories only), nothing to move"
@@ -682,7 +712,7 @@ def main(argv):
                         pass  # not listable: not_copyable names it below
                     return None
 
-                reason = why_not(procs)
+                reason = why_not(procs, first=True)
                 if reason:
                     log(f"SKIP {label!r}: {reason}")
                     skipped += 1
@@ -721,14 +751,13 @@ def main(argv):
                 holder = f"cannot be copied whole: {holder}" if holder else checks.lsof_holders(src)
                 if not holder:
                     # Re-check every condition immediately before the move (a session can start in between).
-                    procs_now, _ = checks.scan_processes(a.uid, os.getpid())
+                    procs_now = checks.scan_processes(a.uid, os.getpid(), fine)
                     owners_now, unknown_now = live_session_owners(a.sessions)
                     owners.clear()
                     owners.update(owners_now)
                     sowners.clear()
                     sowners.update(scratch_owners(a.projects))
-                    if scratch:
-                        refresh_scratch_state()
+                    refresh_state()
                     # closed_dirs just chmod-ed these dirs, which sets their ctime: they count by mtime only.
                     holder = (f"unreadable session record for live pid(s) {unknown_now}" if unknown_now
                               else why_not(procs_now, mtime_only=[d for d, _m in changed]))
@@ -773,20 +802,17 @@ def main(argv):
                     log(f"FAIL {label!r}: rename to {qp!r}: {e.strerror}")
                     failed += 1
                     continue
-                procs_now, _ = checks.scan_processes(a.uid, os.getpid())
+                # A session resumed between the re-check and the rename (claude --continue puts no id in argv) shows up
+                # only in the session records, the transcript age or the write times: run every check again on the
+                # quarantine name. The rename set the ctime of the dir itself, and closed_dirs that of the dirs it
+                # opened: those count by mtime only.
+                procs_now = checks.scan_processes(a.uid, os.getpid(), fine)
                 holder = checks.lsof_holders(qp)
                 if not holder:
-                    hits = refs(procs_now, session)
-                    holder = ("referenced by " + ", ".join(f"pid {p} ({c}, {f})" for p, c, f in hits[:5])) if hits else None
-                if not holder and scratch:
-                    # A session resumed between the re-check and the rename (claude --continue puts no id
-                    # in argv) shows up only in the session records, the transcript age or the scratch-state reads:
-                    # run every check again on the quarantine name. The rename set the ctime of the dir itself, and
-                    # closed_dirs that of the dirs it opened: those count by mtime only.
                     owners_now, unknown_now = live_session_owners(a.sessions)
                     owners.clear()
                     owners.update(owners_now)
-                    refresh_scratch_state()
+                    refresh_state()
                     holder = (f"unreadable session record for live pid(s) {unknown_now}" if unknown_now else why_not(
                         procs_now, path=qp,
                         mtime_only=[qp] + [qp + d[len(src):] for d, _m in changed if d == src or d.startswith(src + "/")]))
