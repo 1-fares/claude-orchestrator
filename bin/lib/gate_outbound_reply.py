@@ -7,7 +7,7 @@
 #   parse        the hook input -> six lines: tool name, state key, gate values, passwords, the text (tags stripped,
 #                whitespace collapsed, so it holds no newline), "end of fields"
 #   targets      the hook input -> every chat id, channel id and mail address, one per line; a recipient that is
-#                not a readable address is refused, never dropped
+#                not a readable address is refused, never dropped, and so is a word beside one
 #   credentials  env GATES, PWS, LOGINS, MAX_AGE -> the gate values and passwords without a fresh measurement
 import io
 import json
@@ -52,6 +52,31 @@ def sub_parse():
         print(line)
 
 
+def strings(v, key="to"):
+    """Every (key, text) in a recipient value that is a dict or a list."""
+    if isinstance(v, (dict, list)):
+        for k, x in v.items() if isinstance(v, dict) else ((key, x) for x in v):
+            yield from strings(x, k)
+    else:
+        yield key, str(v)
+
+
+def leftover(text, one):
+    """The first word of a recipient text that is neither an address nor a display name or a comment beside one, or "".
+    A comma or semicolon ends a recipient, except in quotes; one=True: the text is one recipient (a list entry), so the
+    display name may hold a comma (`Last, First <address>`)."""
+    named = r"[^<>]*<[^<>]*@[^<>]*>\s*"
+    if one and re.fullmatch(named, text):
+        return ""
+    for part in re.findall(r'(?:"[^"]*"|[^",;]|")+', text):
+        part = re.sub(r"\([^()]*\)", " ", part)
+        if not re.fullmatch(named, part):
+            for w in part.split():
+                if "@" not in w or w.startswith("@"):
+                    return w
+    return ""
+
+
 def sub_targets():
     _, t = hook_input()
     out = []
@@ -68,6 +93,12 @@ def sub_targets():
     # is a display name.
     for k in ("to", "cc", "bcc", "recipients"):
         v = t.get(k)
+        # A word beside an address that is none is a recipient nobody checked (`a@example.com, bob`). In a dict it counts
+        # only in a text with an address in it or under an address key, not in a name or a type.
+        for key, text in strings(v if v is not None else []):
+            if "@" in text or re.search(r"(?i)address|mail|^(to|b?cc|recipients)$", key):
+                w = "" if "name" in key.lower() else leftover(text, not isinstance(v, str))
+                if w: unreadable(w)
         if isinstance(v, (str, dict)): v = [v]
         if v is not None and not isinstance(v, list): unreadable(v)
         for a in (v or []):
