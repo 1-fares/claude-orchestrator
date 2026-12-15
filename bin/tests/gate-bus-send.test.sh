@@ -42,6 +42,17 @@ refused implementer1 "M='status: from a variable'; $S --to orchestrator --text \
 refused implementer1 "timeout 30 env -u X $S --to orchestrator --text 'status: wrapped'" "through timeout and env"
 refused implementer1 "echo \$($S --to orchestrator --text 'status: in a substitution')" "inside \$(...)"
 refused implementer1 "bash -c \"$S --to orchestrator --text 'status: via bash -c'\"" "inside bash -c"
+refused implementer1 "cd /x
+$S --to orchestrator --text 'status: second line'" "on a line of its own"
+refused implementer1 "M='status: x'
+$S --to orchestrator --text \"\$M\"" "a variable assigned on the line before"
+refused implementer1 "# it's the first step
+$S --to orchestrator --text 'status: x'" "after a comment with an apostrophe"
+refused implementer1 "a=\"\$(sed 's/\"//g' x)\"; $S --to orchestrator --text 'status: x'; b=\"\$(sed 's/\"//g' y)\"" "between two quoted \$(...) with a quote in them"
+refused implementer1 "a=\"\`sed 's/\"//g' x\`\"; $S --to orchestrator --text 'status: x'; b=\"\`sed 's/\"//g' y\`\"" "the same with backticks"
+refused implementer1 "bash <<'EOF'
+$S --to orchestrator --text 'status: x'
+EOF" "a heredoc that a shell reads"
 refused implementer1 "python3 -u \$ORCH_HOME/bin/bus-send.py --name x --to orchestrator --text 'status: daemon form'" "bus-send.py"
 case "$err" in *"status-line.sh"*"Nothing in this Bash call was run"*) ok "the refusal names status-line.sh and says nothing ran" ;; *) bad "refusal text" "$err" ;; esac
 
@@ -59,6 +70,12 @@ passes implementer1 "$S --to tester1 --text 'status: ready for you'" "another re
 passes implementer1 "$S --to orchestrator --file /tmp/report.md" "a file pointer"
 passes implementer1 "$S --to orchestrator --text \"\$(cat /tmp/msg)\"" "a text built at run time"
 passes implementer1 "echo send.py --to orchestrator --text status" "send.py only as an echo argument"
+passes implementer1 "cat > /tmp/run.sh <<'EOF'
+$S --to orchestrator --text 'status: x'
+EOF" "a heredoc written to a file"
+passes implementer1 "$S --to orchestrator --text \"done: U3
+status: is in the log\"" "a message of two lines"
+passes implementer1 "a=\"\$(echo \"$S --to orchestrator --text status\")\"" "a send quoted inside a quoted \$(...)"
 passes orchestrator "$S --to implementer1 --text 'status: anyone?'" "the orchestrator is not gated by this rule"
 passes "" "$S --to orchestrator --text 'status: x'" "no team role"
 r="$(printf '{not json' | TEAM_ROLE=implementer1 bash "$G" 2>/dev/null; echo "rc=$?")"; [ "$r" = rc=0 ] && ok "malformed input fails open" || bad "malformed input" "$r"

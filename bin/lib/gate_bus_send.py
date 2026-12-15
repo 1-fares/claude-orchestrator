@@ -40,6 +40,9 @@ WRAP_ARG = {"env": {"-u", "-C", "--unset", "--chdir"}, "timeout": {"-s", "-k", "
             "nice": {"-n", "--adjustment"}, "stdbuf": {"-i", "-o", "-e"}, "exec": {"-a"}}
 SHELLS = {"bash", "sh", "zsh", "dash", "ksh"}
 PUNCT = set(";&|()\n")
+NESTED = "\ue000"      # stands for a `"` inside a "$(...)", which shlex would read as the end of the outer quote
+HEREDOC = re.compile(r"(?<!<)<<-?[ \t]*(['\"]?)([A-Za-z_]\w*)\1")
+SHELL_READS = re.compile(r"(?<![\w.])(?:ba|da|z|k)?sh\b[^;&|]*$")     # before the <<
 MSG_PROGRESS = ("BLOCKED (bus progress to a file): a `{word}` line to the orchestrator is progress, and progress goes "
                 "to your status file, not the bus: every bus message wakes the orchestrator for a turn over its whole "
                 "context. Record it with: $ORCH_HOME/bin/status-line.sh '<unit>: <what>' (the orchestrator reads it "
@@ -109,10 +112,60 @@ def substitutions(text):
     return out
 
 
+def drop_heredocs(text):
+    """text without the heredoc bodies, which are data, except those a shell reads."""
+    out, pending = [], []
+    for line in text.split("\n"):
+        if not pending:
+            out.append(line)
+            pending = [(m.group(2), SHELL_READS.search(line[:m.start()])) for m in HEREDOC.finditer(line)]
+        elif line.strip(" \t") == pending[0][0]:
+            pending.pop(0)
+        elif pending[0][1]:
+            out.append(line)
+    return text if pending else "\n".join(out)      # no end word: the << was no heredoc
+
+
+def flat_quotes(text):
+    """text for shlex, which does not nest quotes: without comments, and with NESTED for each `"` inside a "$(...)" or
+    a "`...`", where quotes start anew in bash."""
+    out, stack, i = [], [], 0
+    q, end, depth = "", "", 0
+    while i < len(text):
+        c, two = text[i], text[i:i + 2]
+        if c == "\\" and q != "'":
+            out.append(two)
+            i += 2
+            continue
+        if c == "#" and not q and (not out or out[-1] in " \t\n;&|("):
+            i = text.find("\n", i) % (len(text) + 1)      # no further line: -1 becomes the end
+            continue
+        if stack and c == end and (c == "`" or not (q or depth)):
+            q, end, depth = stack.pop()
+        elif q == '"' and (c == "`" or two == "$("):
+            stack.append((q, end, depth))
+            q, end, depth = "", "`" if c == "`" else ")", 0
+            if c == "$":
+                out.append(c)
+                i, c = i + 1, "("
+        elif c == q:
+            q = ""
+        elif not q and c in "'\"":
+            q = c
+        elif not q:
+            depth += {"(": 1, ")": -1}.get(c, 0)
+        out.append(NESTED if c == '"' and stack else c)
+        i += 1
+    if stack:
+        raise ValueError("a substitution without its end")
+    return "".join(out)
+
+
 def commands(text):
     """Simple commands of text as word lists (quotes removed), split at ; && || | & ( ) and newlines."""
-    text = re.sub(r"(?<!\\)\\\n", "", text)
-    lex = shlex.shlex(text, posix=True, punctuation_chars=";&|()\n")
+    text = drop_heredocs(re.sub(r"(?<!\\)\\\n", "", text))
+    lex = shlex.shlex(flat_quotes(text), posix=True, punctuation_chars=";&|()\n")
+    lex.whitespace = " \t\r"      # the default holds the newline, which ends a command
     lex.whitespace_split = True
     lex.commenters = ""
     cur, out = [], []
@@ -122,7 +175,7 @@ def commands(text):
                 out.append(cur)
             cur = []
         else:
-            cur.append(tok)
+            cur.append(tok.replace(NESTED, '"'))
     if cur:
         out.append(cur)
     return out
