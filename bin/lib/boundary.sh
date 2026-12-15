@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # boundary.sh: is a worker role at a unit boundary, so that a /clear loses nothing it still needs?
 #
-#   . bin/lib/boundary.sh; boundary_ok <role>      or      bin/lib/boundary.sh <role>
+#   . bin/lib/boundary.sh; boundary_ok <role> [--dispatched-unit <UNIT>]   or   bin/lib/boundary.sh <role> [same]
 #
 # Exit 0 and "boundary: <role>: ok ..." when every check passes; exit 1 and "boundary: <role>: fail <check>: <why>"
 # naming the FIRST check that failed; exit 2 on a usage error. Read-only: it writes nothing, types nothing, sends
@@ -15,7 +15,14 @@
 #   bus         its inbox is fully delivered (bus-inbox.py status: cursor == inbox_bytes)
 #   usage-wall  api-watchdog does not have it on a usage-limit or API stall (health/<role>.json, last 15 minutes):
 #               a re-brief typed into that would be lost
-#   ledger      no unit it owns is assigned, acked, in-progress, in review, integrating, paused or blocked-on
+#   ledger      every unit it owns that is assigned, acked, in-progress, in review, integrating, paused or blocked-on
+#               has a current handoff note $TEAM_DIR/handoff/<UNIT>.md: written no earlier than the role's last tool
+#               call naming the unit (reads, status lines, bus messages and ledger edits aside; bin/lib/role_state.py
+#               handoff_status). Roles nearly always hold a unit that waits for a review, CI, a push or an answer, so
+#               without the note no role would ever be at a boundary. --dispatched-unit <UNIT> (bin/dispatch.sh) leaves
+#               out the unit being dispatched while no tool call of the role's whole transcript names it, reads and
+#               status lines included (role_state.py ever_named): the orchestrator writes that ledger entry before it
+#               dispatches, and the entry would block the dispatch's own clear
 #   question    its last bus message to a peer is not an unanswered question: (24 h)
 #   jobs        no background Bash job besides the bus reader runs under its claude process (a heavy run, a server)
 #   worktrees   no git tree it used in this session (its working tree, Edit/Write paths, cd targets) has uncommitted
@@ -67,9 +74,10 @@ boundary_has_core() {
 
 # boundary_rebrief_text <role> <digest> <brief> [follow]: the one-line re-brief typed after /clear. Absolute paths only:
 # a cleared role's cwd is its working tree, where a relative path names the wrong file. With "follow", the role's
-# bus reader is the plugin monitor (docs/BUS-INBOX.md "Bus follower"), which survives a /clear.
+# bus reader is the plugin monitor (docs/BUS-INBOX.md "Bus follower"), which survives a /clear. A brief of "-" is the
+# idle clear of bin/compaction-watchdog.sh: no unit is handed out, the role waits for the next message.
 boundary_rebrief_text() {
-  local role="$1" digest="$2" brief="$3" follow="${4:-}" pid cwd rules engine h bus
+  local role="$1" digest="$2" brief="$3" follow="${4:-}" pid cwd rules engine h bus by step
   h="${ORCH_HOME:-$_bnd_repo}"
   pid="$(boundary_claude_pid "$role")"
   cwd="$( [ -n "$pid" ] && boundary_session "$pid" | cut -d' ' -f3-)"
@@ -85,15 +93,26 @@ boundary_rebrief_text() {
   else
     bus="(1) Bus: python3 $h/bin/bus-inbox.py status $role; if it says reader=none, arm the reader with Bash run_in_background: python3 $h/bin/bus-inbox.py wait $role 7200 (start the listener first if it is dead)."
   fi
-  printf 'You were cleared at a unit boundary by the engine (bin/dispatch.sh). %s %s (2) Read %syour digest %s (units, git trees, processes, last bus lines). (3) Read the brief %s and start; record the start and each step with %s/bin/status-line.sh (a file, not a bus message).' \
-    "$rules" "$bus" "$engine" "$digest" "$brief" "$h"
+  if [ "$brief" = - ]; then
+    by="(bin/compaction-watchdog.sh: idle at a unit boundary, cleared instead of compacted)"
+    step="(3) No unit is handed out here: wait for the next message on the bus. Before you resume a unit you hold, read its handoff note."
+  else
+    by="(bin/dispatch.sh)"
+    step="(3) Read the brief $brief and start; record the start and each step with $h/bin/status-line.sh (a file, not a bus message)."
+  fi
+  printf 'You were cleared at a unit boundary by the engine %s. %s %s (2) Read %syour digest %s (units and their handoff notes, git trees, processes, last bus lines). %s' \
+    "$by" "$rules" "$bus" "$engine" "$digest" "$step"
 }
 
 _bnd_fail() { printf 'boundary: %s: fail %s: %s\n' "$1" "$2" "$3"; return 1; }
 
 boundary_ok() {
-  local role="${1:-}" now plain box pid sess jsonl cwd age tokens st cur size hf hage hs line rc
-  [ -n "$role" ] || { echo "usage: boundary_ok <role>" >&2; return 2; }
+  local role="${1:-}" du="" now plain box pid sess jsonl cwd age tokens st cur size hf hage hs line rc ex
+  case "$#:${2:-}" in
+    1:|3:--dispatched-unit) du="${3:-}" ;;
+    *) echo "usage: boundary_ok <role> [--dispatched-unit UNIT]" >&2; return 2 ;;
+  esac
+  [ -n "$role" ] || { echo "usage: boundary_ok <role> [--dispatched-unit UNIT]" >&2; return 2; }
   now="${BND_NOW:-$(date +%s)}"
   # config
   if [ "$role" = orchestrator ]; then _bnd_fail "$role" config "the orchestrator is never cleared by this path"; return 1; fi
@@ -141,19 +160,21 @@ boundary_ok() {
   # ledger, question, jobs, worktrees
   line="$(python3 "$_bnd_repo/bin/lib/role_state.py" check --role "$role" --team-dir "${TEAM_DIR:-/nonexistent}" \
             --claude-pid "$pid" --jsonl "$jsonl" --cwd "$cwd" --now "$now" --exclude "${ORCH_HOME:-$_bnd_repo}" \
+            ${du:+--dispatched-unit "$du"} \
             ${BND_MESSAGES:+--messages "$BND_MESSAGES"} ${BND_PROC:+--proc "$BND_PROC"} 2>&1)"; rc=$?
   if [ "$rc" != 0 ]; then
     line="$(grep -m1 '^fail ' <<<"$line" || printf 'fail check: role_state.py rc %s: %s' "$rc" "$(head -c 200 <<<"$line")")"
     printf 'boundary: %s: %s\n' "$role" "$line"; return 1
   fi
-  printf 'boundary: %s: ok (context %s tokens, transcript idle %ss)\n' "$role" "$tokens" "$age"
+  ex="$(sed -n 's/^exempt ledger: //p' <<<"$line" | head -1)"
+  printf 'boundary: %s: ok (context %s tokens, transcript idle %ss%s)\n' "$role" "$tokens" "$age" "${ex:+; ledger: $ex}"
   return 0
 }
 
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then
   set -u
-  [ $# -eq 1 ] || { echo "usage: bin/lib/boundary.sh <role>" >&2; exit 2; }
+  [ $# -ge 1 ] || { echo "usage: bin/lib/boundary.sh <role> [--dispatched-unit UNIT]" >&2; exit 2; }
   # shellcheck source=bin/team-env.sh
   . "$_bnd_repo/bin/team-env.sh" >/dev/null 2>&1 || { echo "boundary: cannot load bin/team-env.sh" >&2; exit 2; }
-  boundary_ok "$1"; exit $?
+  boundary_ok "$@"; exit $?
 fi

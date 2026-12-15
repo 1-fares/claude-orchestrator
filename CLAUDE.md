@@ -81,6 +81,12 @@ keep private data out of the tree.
   you to compact, finish the current step, write your state, run the `touch`
   command it gives, and end your turn; the watchdog then sends `/compact`. A
   session cannot run `/compact` itself.
+- **Leave a handoff note when you stop on a unit you still hold** (it waits for a
+  review, CI or an answer, or is paused). Write `$TEAM_DIR/handoff/<unit>.md`, at most
+  15 lines: state, next step, what it waits for, worktree, branch and head. Rewrite it
+  each time you stop: a note older than your last work on the unit does not count, and
+  you are not cleared between units without one. After a clear, read it before you
+  resume the unit (README "Clear at the next dispatch").
 
 ## Coordination conventions
 

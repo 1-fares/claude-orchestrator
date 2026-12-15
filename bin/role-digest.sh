@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # role-digest.sh <role> [--stdout]: write $TEAM_DIR/digests/<role>.md, what a role needs to know after a /clear,
 # generated from durable state so it does not depend on the role writing a checkpoint: the ledger units it owns
-# (status, due, brief), the git trees it used in its current session (branch, head, clean or dirty), its background
-# jobs, and its last bus lines with any unanswered question. Target under 3 KB. bin/dispatch.sh writes it before a
-# clear and names it in the re-brief.
+# (status, due, brief) and which of them have a handoff note, the git trees it used in its current session (branch,
+# head, clean or dirty), its background jobs, and its last bus lines with any unanswered question. Target under 3 KB.
+# bin/dispatch.sh writes it before a clear and names it in the re-brief.
 # Read-only except for the digest file. Prints the digest path (or the digest with --stdout). Exit 0 written, 1 error.
 # Env (tests): RD_STATE_ARGS (extra role_state.py arguments, word-split); BND_SESSIONS_DIR and BND_PROJECTS_DIR as
 # in bin/lib/boundary.sh.

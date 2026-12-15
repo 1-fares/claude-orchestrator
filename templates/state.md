@@ -10,7 +10,8 @@ machine-readable keys (`owner:`, `status:`, etc.) on their own lines.
 `status` values: `todo`, `assigned`, `acked`, `in-progress`, `paused` (set aside
 for another unit; its owner still holds its context), `blocked-on:<role>`,
 `review`, `integrating`, `done`, `deferred`. `bin/dispatch.sh` never clears a role
-that owns a unit in any of `assigned` to `integrating`, `paused` included.
+that owns a unit in any of `assigned` to `integrating`, `paused` included, unless
+the role has written a current handoff note for it (`$TEAM_DIR/handoff/<unit>.md`).
 
 When a unit is rejected (verify/scope/review fails), comes back partial, or
 turns out to be larger than scoped, the remaining work is never dropped: add a

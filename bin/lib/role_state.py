@@ -7,12 +7,19 @@
                                                  failed (one "fail <check>: <detail>" line each)
   role_state.py digest  --role R --team-dir D [...]   the role digest (Markdown) on stdout
 
-`check` covers the ledger (units the role owns that are in progress or paused), unanswered questions on the bus,
-background jobs under the role's claude process and uncommitted tracked changes in the git trees the role used.
-bin/lib/boundary.sh adds the pane, the transcript idle time, the context size, the inbox and the usage wall.
-Every input path has an option, so the tests run on fixtures; nothing here writes a file.
+`check` covers the ledger (units the role owns that are not finished and have no current handoff note), unanswered
+questions on the bus, background jobs under the role's claude process and uncommitted tracked changes in the git trees
+the role used. bin/lib/boundary.sh adds the pane, the transcript idle time, the context size, the inbox and the usage
+wall. Every input path has an option, so the tests run on fixtures; nothing here writes a file.
+
+Handoff notes: a unit the role holds (HOLDING) keeps it from being cleared only while $TEAM_DIR/handoff/<UNIT>.md is
+missing or older than the role's last tool call that names the unit (handoff_status). Without this, a role that holds
+any unit waiting for a review, CI, a push or an answer was never at a boundary, and roles nearly always hold one.
+The unit being dispatched (--dispatched-unit) does not hold the role while the role has not started it (ever_named):
+the orchestrator writes that ledger entry before it dispatches.
 """
 import argparse
+import calendar
 import glob
 import json
 import os
@@ -22,7 +29,7 @@ import sys
 import time
 
 # Ledger status values (templates/state.md) that mean the role still holds the unit's context. `paused` is a unit set
-# aside for another one: a clear would lose what the role knew about it.
+# aside for another one: a clear would lose what the role knew about it, unless the role wrote it to a handoff note.
 HOLDING = {"assigned", "acked", "in-progress", "review", "integrating", "paused"}
 
 
@@ -130,6 +137,131 @@ def owned(state_md, role):
 def holding(u):
     st = (u["status"].split() or [""])[0].lower()
     return st in HOLDING or st.startswith("blocked-on")
+
+
+# Tool calls that do not make a handoff note out of date: reads, and calls that only report or file what was done
+# (a status line, a bus message, the bus reader, a ledger edit). A role writes its note, then reports.
+READ_ONLY_TOOLS = ("Read", "Grep", "Glob")
+RE_REPORT_CMD = re.compile(r"(status-line\.sh|bus-send\.py|bus-inbox\.py|(^|[/ ])send\.py)")
+BUS_SKILLS = ("is", "inter-session")
+
+
+def handoff_path(team_dir, unit):
+    return os.path.join(team_dir, "handoff", unit + ".md")
+
+
+def _reports_only(name, inp):
+    """True for a tool call that does not count as work on a unit (see READ_ONLY_TOOLS and RE_REPORT_CMD)."""
+    if name in READ_ONLY_TOOLS:
+        return True
+    if name == "Bash":
+        return bool(RE_REPORT_CMD.search(str(inp.get("command") or "")))
+    if name == "Skill":
+        return (inp.get("skill") or "") in BUS_SKILLS
+    if name in ("Edit", "Write", "MultiEdit"):
+        return os.path.basename(str(inp.get("file_path") or "")) == "state.md"
+    return False
+
+
+def _unit_re(unit):
+    """Matches the unit id in any case; not inside a longer id such as <unit>B or X-<unit>, but <unit>-notes.md counts."""
+    return re.compile(r"(?<![A-Za-z0-9-])%s(?![A-Za-z0-9])" % re.escape(unit), re.I)
+
+
+def _text_of(v):
+    """Every string in a tool input, one per line. The unit id is looked for in the text itself, not in its JSON form:
+    there a newline before the id reads `\\n`, and the letter n would make it look like part of a longer id."""
+    if isinstance(v, str):
+        return v
+    if isinstance(v, dict):
+        v = list(v.values())
+    return "\n".join(_text_of(x) for x in v) if isinstance(v, list) else ""
+
+
+def last_work_naming(jsonl, units, tail_bytes):
+    """{unit: epoch} of the newest main-thread tool call in the last tail_bytes of the transcript whose input names the
+    unit (_unit_re), leaving out the calls _reports_only names and those that name the unit's own handoff note. Calls
+    without a readable timestamp are not counted. None when the transcript cannot be read."""
+    if not units:
+        return {}
+    data = _tail(jsonl, tail_bytes) if jsonl else None
+    if data is None:
+        return None
+    rxs = {u: _unit_re(u) for u in units}
+    out = {}
+    for line in data.splitlines():
+        if '"tool_use"' not in line:
+            continue
+        try:
+            d = json.loads(line)
+        except Exception:
+            continue
+        if not isinstance(d, dict) or d.get("type") != "assistant" or d.get("isSidechain"):
+            continue
+        try:
+            t = calendar.timegm(time.strptime((d.get("timestamp") or "")[:19], "%Y-%m-%dT%H:%M:%S"))
+        except Exception:
+            continue
+        for b in (d.get("message") or {}).get("content") or []:
+            if not isinstance(b, dict) or b.get("type") != "tool_use":
+                continue
+            inp = b.get("input") or {}
+            if not isinstance(inp, dict) or _reports_only(b.get("name") or "", inp):
+                continue
+            s = _text_of(inp)
+            for u, rx in rxs.items():
+                if rx.search(s) and ("handoff/%s.md" % u) not in s and t > out.get(u, 0):
+                    out[u] = t
+    return out
+
+
+def ever_named(jsonl, unit):
+    """True when any tool call of the whole transcript names the unit: any tool, reads, status lines and bus messages
+    included, with or without a timestamp, in the main file and in the subagent files <transcript>/subagents/*.jsonl.
+    False when none does, None when a file cannot be read. Stricter than last_work_naming on purpose: a role that has
+    read its brief or recorded its start has started the unit."""
+    if not jsonl:
+        return None
+    rx, low = _unit_re(unit), unit.lower()
+    base = jsonl[:-len(".jsonl")] if jsonl.endswith(".jsonl") else jsonl
+    try:
+        for path in [jsonl] + sorted(glob.glob(os.path.join(glob.escape(base), "subagents", "*.jsonl"))):
+            with open(path, errors="replace") as fh:
+                for line in fh:
+                    if '"tool_use"' not in line or low not in line.lower():
+                        continue
+                    try:
+                        d = json.loads(line)
+                    except Exception:
+                        return True     # a call that names the unit and cannot be parsed counts as work on it
+                    c = (d.get("message") or {}).get("content") if isinstance(d, dict) else None
+                    for b in c if isinstance(c, list) else []:
+                        if isinstance(b, dict) and b.get("type") == "tool_use" and rx.search(_text_of(b.get("input"))):
+                            return True
+    except OSError:
+        return None
+    return False
+
+
+def handoff_status(team_dir, units, jsonl, tail_bytes):
+    """{unit: None when $TEAM_DIR/handoff/<unit>.md exists and was written no earlier than the role's last tool call
+    naming the unit (last_work_naming), else why the note does not count}. A transcript that cannot be read leaves the
+    age of every note unknown, so no note counts (an unknown state fails)."""
+    last = last_work_naming(jsonl, units, tail_bytes)
+    out = {}
+    for u in units:
+        try:
+            m = os.path.getmtime(handoff_path(team_dir, u))
+        except OSError:
+            out[u] = "no note"
+            continue
+        if last is None:
+            out[u] = "note age unknown, transcript unreadable"
+        elif m >= last.get(u, 0):
+            out[u] = None
+        else:
+            out[u] = "note older than your work on it at %s" % time.strftime("%H:%MZ", time.gmtime(last[u]))
+    return out
 
 
 # ------------------------------------------------------------------------------------------------------------ bus
@@ -298,9 +430,17 @@ def cmd_check(a):
         fails.append(("ledger", "ledger unreadable: %s" % state))
     else:
         held = [u for u in owned(state, a.role) if holding(u)]
-        if held:
-            fails.append(("ledger", "%d unit(s) owned and not finished (%s)" % (
-                len(held), ", ".join("%s %s" % (u["id"], u["status"].split()[0]) for u in held[:5]))))
+        du = a.dispatched_unit
+        if du and any(u["id"] == du for u in held) and ever_named(a.jsonl, du) is False:
+            print("exempt ledger: %s exempt: dispatched, not started" % du)
+            held = [u for u in held if u["id"] != du]
+        why = handoff_status(a.team_dir, [u["id"] for u in held], a.jsonl, a.tail_bytes)
+        lacking = [u for u in held if why.get(u["id"])]
+        if lacking:
+            more = " +%d more" % (len(lacking) - 8) if len(lacking) > 8 else ""
+            fails.append(("ledger", "%d unit(s) owned and not finished, with no current handoff note: %s%s" % (
+                len(lacking), ", ".join("%s (%s, %s)" % (u["id"], u["status"].split()[0], why[u["id"]])
+                                        for u in lacking[:8]), more)))
     msgs = bus_messages(a.messages, a.role)
     if msgs is None:
         if os.path.exists(a.messages):
@@ -349,6 +489,10 @@ def cmd_digest(a):
                                           (" | brief " + u["brief"]) if u["brief"] else ""))
         if len(mine) > 10:
             out.append("- +%d more: grep -n 'owner: %s' %s" % (len(mine) - 10, role, state))
+        notes = [u["id"] for u in mine if os.path.isfile(handoff_path(a.team_dir, u["id"]))]
+        if notes:
+            out.append("- handoff notes: %s for %s; read a unit's note before you resume it" % (
+                handoff_path(a.team_dir, "<unit>"), ", ".join(notes[:10])))
     out += ["", "## Git trees you used in this session" if a.jsonl else "## Your working tree"]
     tops = worktrees_used(a.jsonl, a.tail_bytes, a.cwd, exclude=tuple(a.exclude or ()))
     if not tops:
@@ -414,6 +558,8 @@ def main():
         c.add_argument("--bus-last", type=int, default=10)
         c.add_argument("--bus-chars", type=int, default=140)
         c.add_argument("--max-bytes", type=int, default=3000)
+        if name == "check":
+            c.add_argument("--dispatched-unit", default="")
     a = ap.parse_args()
     if a.cmd == "session":
         r = session_of(a.claude_pid, a.sessions_dir, a.projects_dir)
