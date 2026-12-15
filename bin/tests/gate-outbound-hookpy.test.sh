@@ -167,5 +167,9 @@ fresh rec-crash; crash record_outbound_send.py main; raw record-outbound-send "$
   && ok "a crash: exit 0, one line in the fail-open log" || bad "recorder crash (rc=$rc): $(cat "$SKIPS" 2>&1)"
 fresh rec-norunner; mv "$D/bin/lib/hook-py.sh" "$TD/aside2.sh"; raw record-outbound-send "$sent"; rc=$?
 [ "$rc" = 0 ] && grep -q 'send recorder: .*(fail open): bin/lib/hook-py.sh is missing' "$SKIPS" && ok "no runner: exit 0, logged" || bad "recorder without the runner (rc=$rc): $(cat "$SKIPS" 2>&1)"
+fresh rec-noteam; mkdir -p "$TD/cwd" "$TD/home"
+(cd "$TD/cwd" && printf '%s' "$sent" | env -u TEAM_DIR HOME="$TD/home" ORCH_HOME="$D" bash "$D/bin/hooks/record-outbound-send.sh" 2>/dev/null); rc=$?
+[ "$rc" = 0 ] && [ -z "$(ls -A "$TD/cwd")" ] && grep -q 'send recorder: .*(fail open): .*no team directory' "$TD/home/.cache/claude-gates/gate-failopen-skips.log" 2>/dev/null \
+  && ok "no team directory: nothing written to the current directory, logged" || bad "no team directory (rc=$rc): $(ls -R "$TD/cwd" "$TD/home")"
 
 [ "$fail" = 0 ] && echo "gate-outbound-hookpy.test: PASS" || { echo "gate-outbound-hookpy.test: FAIL"; exit 1; }
