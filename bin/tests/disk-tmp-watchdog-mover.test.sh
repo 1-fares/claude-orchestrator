@@ -16,7 +16,7 @@ ok(){ printf '  ok   %s\n' "$1"; pass=$((pass+1)); }
 no(){ printf '  FAIL %s\n       %s\n' "$1" "${2:-}"; fail=$((fail+1)); }
 export NOTIFY_SINK="$W/notify.sink" WATCH_ALERT_SINK="$W/watch.sink"
 unset TEAM_DIR TEAM_ROLE NTFY_URL DTW_ROOT_WARN_PCT DTW_ROOT_FREEZE_PCT DTW_ROOT_RESUME_PCT DTW_TMP_WARN_PCT DTW_TMP_FREEZE_PCT \
-  DTW_TMP_RESUME_PCT DTW_TMP_QUOTA_DF_PCT DTW_TMP_QUOTA_CMD DTW_TEST_SEAMS DTW_TEST DTW_MOVER DTW_MOVER_LOG DTW_MOVER_TIMEOUT \
+  DTW_TMP_RESUME_PCT DTW_TMP_QUOTA_DF_PCT DTW_TMP_QUOTA_CMD DTW_TEST_SEAMS DTW_TEST DTW_MOVER DTW_MOVER_LOG DTW_MOVER_TIMEOUT DTW_MOVER_GAP_S DTW_REPEAT_S \
   DTW_PERSIST_S DTW_PERSIST_TO DTW_EPISODE DTW_BUS_SEND DTW_BUS_TO DTW_BUS_TIMEOUT DTW_INTERVAL DTW_MARKER DTW_HEALTH_DIR
 
 echo "== 1. the quota reader (bin/lib/tmp_quota.py)"
@@ -86,9 +86,10 @@ out="$(gate 1 101)"; rc=$?
 echo "== 3. the mover starts when /tmp trips the band"
 cat > "$W/stub-send.py" <<'PY'
 #!/usr/bin/env python3
-import os, sys
+import os, sys, time
 with open(os.environ["STUB_SENDS"], "a") as f:
     f.write("\t".join(sys.argv[1:]) + "\n")
+time.sleep(float(os.environ.get("STUB_SLEEP", "0")))
 sys.exit(int(os.environ.get("STUB_RC", "0")))
 PY
 cat > "$W/stub-mover.py" <<'PY'
@@ -103,19 +104,32 @@ wenv() { env TEAM_DIR="$W/team" TEAM_RUN_ID=rTEST DTW_TEST=1 DTW_BUS_SEND="$W/st
 # movers <n>: wait up to 10 s for the stub's n-th line (the mover is detached), then a moment for one too many.
 movers() { local i n=0; for i in $(seq 50); do n="$(grep -c . "$W/mover.out")"; [ "$n" -ge "$1" ] && break; sleep 0.2; done; sleep 0.6; n="$(grep -c . "$W/mover.out")"; [ "$n" = "$1" ]; }
 : > "$W/sends"; : > "$W/mover.out"
-wenv DTW_MOVER="$W/stub-mover.py" bash -c 'exec 204>"$2"; . "$1" || exit 9; echo "$$" > "$3"
-  on_band_change WARN "" 10 76; on_band_change FREEZE WARN 10 90; on_band_change "" FREEZE 10 10' _ "$DTW" "$W/lock204" "$W/shell.pid" >/dev/null 2>&1
+wenv DTW_MOVER="$W/stub-mover.py" DTW_MOVER_GAP_S=0 bash -c 'exec 204>"$2"; . "$1" || exit 9; echo "$$" > "$3"
+  on_band_change WARN 10 76; on_band_change FREEZE 10 90; on_band_change "" 10 10' _ "$DTW" "$W/lock204" "$W/shell.pid" >/dev/null 2>&1
 movers 2 && ok "it starts on the WARN entry and on the FREEZE entry, not on CLEAR" || no "mover calls" "$(cat "$W/mover.out")"
-[ "$(grep -c 'args=--apply fd204=False' "$W/mover.out")" = 2 ] && ok "it runs --apply with fd 204 (the singleton lock) closed" || no "fd204" "$(cat "$W/mover.out")"
+[ "$(grep -c 'args=--auto --tell orchestrator fd204=False' "$W/mover.out")" = 2 ] && ok "it runs --auto (TMP_MOVER_APPLY decides) --tell, with fd 204 (the singleton lock) closed" || no "fd204" "$(cat "$W/mover.out")"
 ! grep -q "ppid=$(cat "$W/shell.pid")\$" "$W/mover.out" && ok "it is detached (not a child of the watchdog)" || no "detached" "$(cat "$W/mover.out")"
-wenv DTW_MOVER="$W/stub-mover.py" bash -c '. "$1"; on_band_change WARN "" 86 20' _ "$DTW" >/dev/null 2>&1
+wenv DTW_MOVER="$W/stub-mover.py" bash -c '. "$1"; on_band_change WARN 86 20' _ "$DTW" >/dev/null 2>&1
 movers 2 && grep -q 'mover: not started, /tmp 20% is below WARN' "$W/dtw.log" \
   && ok "a WARN tripped by / alone does not start it (it writes to the archive's file system)" || no "root-tripped mover" "$(tail -2 "$W/dtw.log")"
-wenv bash -c '. "$1"; on_band_change WARN "" 10 76' _ "$DTW" >/dev/null 2>&1
+wenv bash -c '. "$1"; on_band_change WARN 10 76' _ "$DTW" >/dev/null 2>&1
 movers 2 && grep -q "mover: not started (DTW_MOVER='' missing or disabled)" "$W/dtw.log" \
   && ok "under DTW_TEST without DTW_MOVER the real mover is never started" || no "test default" "$(tail -2 "$W/dtw.log")"
 m="$(env -u DTW_MOVER TEAM_DIR="$W/team" DTW_TEST=1 bash -c 'DTW_TEST=0; eval "$(grep -E "^if \[ .*MOVER=" "$1")"; echo "$MOVER"' _ "$DTW" 2>/dev/null)"
 [ "$m" = /bin/tmp-scratch-mover.py ] && [ -f "$repo$m" ] && ok "the daemon's default mover is bin/tmp-scratch-mover.py" || no "daemon default" "$m"
+
+# 30 polls of 120 s each: /tmp goes to and fro between two bands, then stays in one.
+polls() { : > "$W/sends"; : > "$W/mover.out"; : > "$W/dtw.log"; wenv DTW_MOVER="$W/stub-mover.py" bash -c '. "$1"; t=1800000000; shift
+  while [ $# -gt 0 ]; do for i in $(seq "$1"); do poll 10 "$2" $t; t=$((t+120)); [ "$2" = "$3" ] || { poll 10 "$3" $t; t=$((t+120)); }; done; shift 3; done' _ "$DTW" "$@" >/dev/null 2>&1; }
+said() { sed -n 's/.*--text\tstatus: .*\] \([A-Z]*\): .*/\1/p' "$W/sends" | tr '\n' ' '; }
+polls 14 87 88; s="$(said)"
+movers 1 && [ "$s" = "WARN FREEZE " ] && [ "$(grep -c 'BAND ->' "$W/dtw.log")" = 28 ] \
+  && ok "28 polls between WARN and FREEZE within an hour: each band is announced once, the mover starts once" || no "flapping" "said: $s $(cat "$W/mover.out")"
+polls 14 87 88 10 87 87; s="$(said)"
+movers 2 && [ "$s" = "WARN FREEZE WARN " ] && ok "... then WARN holds: it is announced, and the mover starts again, when the hour is over" || no "pending" "said: $s $(cat "$W/mover.out")"
+polls 5 80 10 1 90 90; s="$(said)"
+[ "$s" = "WARN CLEAR WARN FREEZE " ] && ok "between WARN and CLEAR: a CLEAR is held back, a band for the worse never is" || no "worse at once" "said: $s"
+polls 1 80 80 1 10 10; s="$(said)"; [ "$s" = "WARN CLEAR " ] && ok "control: a WARN that clears is announced with its CLEAR at once" || no "clear" "said: $s"
 
 echo "== 4. a band held for DTW_PERSIST_S sends one task per episode"
 t0=1800000000
@@ -148,6 +162,20 @@ read -r _ _ esc _ < "$EP"
 : > "$W/sends"; printf '%s %s 0 WARN\n' "$t0" "$((t0+7100))" > "$EP"
 run4 DTW_INTERVAL=2m DTW_PERSIST_S=x bash -c '. "$1"; episode_tick WARN 10 76 "$2"' _ "$DTW" "$((t0+7200))" >/dev/null 2>"$W/iv.err"
 [ "$(grep -c . "$W/sends")" = 1 ] && [ ! -s "$W/iv.err" ] && ok "an interval sleep accepts but arithmetic does not (2m), and a bad DTW_PERSIST_S, do not break the poll" || no "interval form" "$(cat "$W/iv.err")"
+
+# What the full disk does to the episode file here: nothing can be written where it belongs.
+long() { run4 "$@" bash -c '. "$1"; t="$2"; for d in $(seq 0 "$3" 18000); do episode_tick WARN 10 99 $((t+d)); done' _ "$DTW" "$t0" "${STEP:-120}" >/dev/null 2>&1; }
+: > "$W/sends"; long DTW_EPISODE="$W/no-such-dir/episode"
+[ "$(grep -c . "$W/sends")" = 1 ] && grep -q 'held 2h0m since' "$W/sends" && ok "an episode that cannot be saved is kept in memory: one task after 2 h, no more" || no "unsaved episode" "$(cat "$W/sends")"
+: > "$W/sends"; printf '%s %s 0 WARN\n' "$t0" "$((t0-60))" > "$EP"; chmod 500 "$W/team/health"; long; chmod 700 "$W/team/health"
+[ "$(grep -c . "$W/sends")" = 1 ] && ok "... also when an older state of it is in the file" || no "old episode file" "$(cat "$W/sends")"
+: > "$W/sends"; : > "$W/dtw.log"; printf '%s %s 0 WARN\n' "$t0" "$((t0+7100))" > "$EP"
+run4 STUB_SLEEP=20 DTW_BUS_TIMEOUT=1 bash -c '. "$1"; for d in 7200 7320 7440; do episode_tick WARN 10 76 $(($2+d)); done' _ "$DTW" "$t0" >/dev/null 2>&1
+[ "$(grep -c . "$W/sends")" = 1 ] && [ "$(grep -c 'rc=124: timed out after 1s): may have been delivered, not sent again' "$W/dtw.log")" = 1 ] && ok "a send that timed out counts as sent: it may have arrived" || no "timed out send" "$(cat "$W/sends" "$W/dtw.log")"
+: > "$EP"; : > "$W/sends"; STEP=1200 long DTW_INTERVAL=20m
+[ "$(grep -c . "$W/sends")" = 1 ] && ok "polls 20 minutes apart (DTW_INTERVAL=20m) are one episode, with its task after 2 h" || no "20m" "$(cat "$W/sends")"
+iv="$(for v in 90 2m 0.5 1h 010 0 0m 5x "1 2" inf ''; do wenv DTW_INTERVAL="$v" bash -c '. "$1"; echo "$INTERVAL/$EPISODE_STALE_S${_interval_bad:+!}"' _ "$DTW"; done | tr '\n' ' ')"
+[ "$iv" = "90/780 2m/840 0.5/602 1h/7800 010/620 120/840! 120/840! 120/840! 120/840! 120/840! 120/840 " ] && ok "DTW_INTERVAL as sleep takes it; anything else, 0 too, is 120 s" || no "intervals" "$iv"
 
 echo "== 5. the running daemon"
 mkdir -p "$W/repo" "$W/team2/audit" "$W/team2/health" "$W/team2/reports"; cp -r "$repo/bin" "$W/repo/bin"

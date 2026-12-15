@@ -25,6 +25,7 @@ DEFAULTS = {
     "TMP_MOVER_PROJECTS_DIR": "",
     "TMP_MOVER_SESSIONS_DIR": "",
     "TMP_MOVER_NOTES": "",
+    "TMP_MOVER_APPLY": "0",
     "TMP_MOVER_MIN_AGE_H": "24",
     "TMP_MOVER_MAX_ARCHIVE_PCT": "84",
     "TMP_SCRATCH_UNREADABLE_OK": "systemd,(sd-pam),sshd,sshd-session,ssh-agent,gpg-agent,scdaemon,gnome-keyring-d",
@@ -33,6 +34,7 @@ DEFAULTS = {
     "ASIDE_RETENTION_ASK_MAX_CHARS": "3000",
 }
 NUMBERS = {   # name: (lowest, highest, type)
+    "TMP_MOVER_APPLY": (0, 1, int),
     "TMP_MOVER_MIN_AGE_H": (1, 8760, int),
     "TMP_MOVER_MAX_ARCHIVE_PCT": (1, 100, float),
     "ASIDE_RETENTION_DAYS": (1, 3650, int),

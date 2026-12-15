@@ -4,13 +4,13 @@
 WHY. Claude Code keeps every session's scratchpad and task output under /tmp/claude-<uid>/<project>/<session>/ and
 nothing removes it when the session ends. When /tmp is a tmpfs, and more so one with a per-user quota, the scratch of
 sessions that ended days ago fills it until writes fail (EDQUOT or ENOSPC) for every role on the host, while the root
-filesystem still has room. bin/disk-tmp-watchdog.sh reports the band; this script frees it.
+filesystem still has room. bin/disk-tmp-watchdog.sh reports the band; this script says what can go, or moves it.
 
 SETTINGS. config/tmp-scratch.conf (deployment copy first; see bin/lib/tmp_scratch_conf.py): TMP_SCRATCH_ROOT (default
-/tmp/claude-<uid>, the uid from id -u), TMP_ARCHIVE_DIR (default
-~/.local/state/claude-orchestrator/tmp-archive), TMP_MOVER_PROJECTS_DIR and TMP_MOVER_SESSIONS_DIR (default
-~/.claude/projects and ~/.claude/sessions), TMP_MOVER_NOTES, TMP_MOVER_MIN_AGE_H (24), TMP_MOVER_MAX_ARCHIVE_PCT (84),
-TMP_SCRATCH_UNREADABLE_OK. The options below override them.
+/tmp/claude-<uid>, the uid from id -u), TMP_ARCHIVE_DIR (default ~/.local/state/claude-orchestrator/tmp-archive),
+TMP_MOVER_PROJECTS_DIR and TMP_MOVER_SESSIONS_DIR (default ~/.claude/projects and ~/.claude/sessions), TMP_MOVER_NOTES,
+TMP_MOVER_APPLY (0), TMP_MOVER_MIN_AGE_H (24), TMP_MOVER_MAX_ARCHIVE_PCT (84), TMP_SCRATCH_UNREADABLE_OK. The options
+below override them.
 
 The run is refused (rc 2) when the root and the archive are on one file system: a move would free nothing there, and
 only take the scratch away from where its owner looks for it. It is refused too when one contains the other, or the
@@ -52,31 +52,34 @@ Each check runs again immediately before the move and once more after the rename
 A mode-000 directory inside is set u+rwx first (a cross-filesystem mv can neither copy nor remove it otherwise); if
 the session is then skipped, the old modes are put back.
 
-NEVER DELETES SCRATCH. The one thing it removes is its own incomplete copy, see below. Before anything is copied: every entry must be owned by this uid
-and readable (so the copy cannot fail part-way), and the archive filesystem must stay below --max-archive-pct. Then
-the session is renamed on its own filesystem to <project>/.tsm-moving.<session>, so nothing can create a file under
-its path during the copy, the holders are checked again on that name, and `mv -T -- <quarantine> <dst>` copies it
-(GNU mv clears the source only after the whole copy succeeded). Every rename refuses to replace an existing directory
-(renameat2 RENAME_NOREPLACE). Both paths are built from the literal listed names; the source is checked by realpath to
-sit directly under the root, the destination parent to be a real archive dir, the destination not to exist. The
-attempt is written to <archive>/.tmp-scratch-mover.failed before the copy starts (no record, no copy) and closed by a
-line "done" after it. A failed or interrupted move is put back under its own name and never retried by itself: the
-record stands. When mv fails, for example on a disk that fills, the incomplete copy is removed, so that it does not
-keep the disk full, provided every entry of the source still has the inode, size, mode and mtime it had before and the
-copy holds no name that the source lacks; otherwise both stay for the owner. So does the copy of a killed run.
+NEVER DELETES SCRATCH. The one thing it removes is its own incomplete copy, see below. Before anything is copied: every
+entry must be owned by this uid and readable (so the copy cannot fail part-way), and the archive filesystem must stay
+below --max-archive-pct. Then the session is renamed on its own filesystem to <project>/.tsm-moving.<session>, so
+nothing can create a file under its path during the copy, the holders are checked again on that name, and `mv -T --
+<quarantine> <dst>` copies it (GNU mv clears the source only after the whole copy succeeded). Every rename refuses to
+replace an existing directory (renameat2 RENAME_NOREPLACE). Both paths are built from the literal listed names; the
+source is checked by realpath to sit directly under the root, the destination parent to be a real archive dir, the
+destination not to exist. The attempt is written to <archive>/.tmp-scratch-mover.failed before the copy starts (no
+record, no copy) and closed by a line "done" after it. A failed or interrupted move is put back under its own name and
+never retried by itself: the record stands. When mv fails, for example on a disk that fills, the incomplete copy is
+removed, so that it does not keep the disk full, provided every entry of the source still has the inode, size, mode and
+mtime it had before and the copy holds no name that the source lacks; otherwise both stay for the owner. So does the
+copy of a killed run.
 
 An archived directory gets one file more, .tmp-scratch-mover, with the time and the place it came from; the retention
 touches nothing in the archive without it. Pruning the archive is bin/aside-retention.py's job, not this one's.
 
 LOG. One line per move and per skip (with the referencing pid and what it matched) to --log and to stdout.
 
-Default is a dry run (WOULD MOVE / SKIP). --apply moves. A second --apply run on the same root exits 0 at once (flock
+Default is a dry run (WOULD MOVE / SKIP). --apply moves. --auto, for a caller that nobody watches, moves only when the
+setting TMP_MOVER_APPLY is 1. A dry run with --tell <name> that finds something to move says so to that role in one bus
+message (bin/bus-send.py). A second --apply run on the same root exits 0 at once (flock
 on <root>/.tmp-scratch-mover.lock); a dry run takes no lock and writes nothing under the root.
-Callers: bin/disk-tmp-watchdog.sh on each WARN/FREEZE entry caused by /tmp, and cron if the deployment wires it
-(README, "/tmp scratch and archive retention").
+Callers: bin/disk-tmp-watchdog.sh on a WARN/FREEZE entry caused by /tmp (--auto --tell orchestrator), and cron if the
+deployment wires it (README, "/tmp scratch and archive retention").
 
-Usage: tmp-scratch-mover.py [--apply] [--root DIR] [--projects DIR] [--sessions DIR] [--archive DIR] [--notes DIR]...
-                            [--log FILE] [--min-age-h N] [--max-archive-pct P]
+Usage: tmp-scratch-mover.py [--apply | --auto] [--tell NAME] [--root DIR] [--projects DIR] [--sessions DIR]
+                            [--archive DIR] [--notes DIR]... [--log FILE] [--min-age-h N] [--max-archive-pct P]
 Exit: 0 ok (moves and skips alike) | 2 bad arguments or settings, unusable root, archive or session records; nothing
       moved | 3 a move failed (the rest still ran).
 """
@@ -447,8 +450,8 @@ def names_in(data, wanted):
 
 
 def live_named(owners, projects, min_age_h, wanted, seen):
-    """Directories of `wanted` that a LIVE session's transcript names in an entry newer than min_age_h (names_in); None when a live
-    session's transcript cannot be read.
+    """Directories of `wanted` that a LIVE session's transcript names in an entry newer than min_age_h (names_in); None
+    when a live session's transcript cannot be read.
 
     After /clear (or in a successor session) a live process works on, and its transcript names, an OLDER
     session's s/<id>/; nothing in /proc carries that id. Only recent entries count, so an id quoted once in a report
@@ -489,8 +492,8 @@ def live_named(owners, projects, min_age_h, wanted, seen):
 
 
 def notes_named(dirs, wanted):
-    """Directories of `wanted` named (names_in) anywhere in <dir>/*.md for every dir in dirs; None when the list is empty or any dir
-    cannot be read.
+    """Directories of `wanted` named (names_in) anywhere in <dir>/*.md for every dir in dirs; None when the list is
+    empty or any dir cannot be read.
 
     A brief or ledger entry of a paused or open unit can point into a scratch dir that a later session will read; such
     a dir stays in /tmp while any note names it, whatever its age."""
@@ -530,6 +533,18 @@ def notes_default(settings):
     return dirs
 
 
+def tell(to, text):
+    """One bus message; None, or why it was not delivered (a timeout: perhaps not)."""
+    bus = os.environ.get("TSM_BUS_SEND") or os.path.join(HERE, "bus-send.py")
+    try:
+        r = subprocess.run([sys.executable, bus, "--name", "tmp-scratch-mover", "--to", to, "--text", text], timeout=30,
+                           env=dict(os.environ, BUS_SEND_RETRY_S="0"), stdin=subprocess.DEVNULL, capture_output=True)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return e.__class__.__name__
+    err = r.stderr.decode("utf-8", "replace").strip().splitlines()
+    return None if r.returncode == 0 else f"rc {r.returncode}" + (f": {err[-1]}" if err else "")
+
+
 def main(argv):
     settings = conf.load(REPO)
     bad = conf.problem(settings)
@@ -539,6 +554,8 @@ def main(argv):
     home_claude = os.path.join(os.path.expanduser("~"), ".claude")
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0], allow_abbrev=False)
     ap.add_argument("--apply", action="store_true", help="move (default: dry run)")
+    ap.add_argument("--auto", action="store_true", help="move if TMP_MOVER_APPLY is 1, else a dry run")
+    ap.add_argument("--tell", default="", metavar="NAME", help="bus name that a dry run with something to move tells")
     ap.add_argument("--root", default=None, help="default TMP_SCRATCH_ROOT, else /tmp/claude-<uid>")
     ap.add_argument("--projects", default=settings["TMP_MOVER_PROJECTS_DIR"] or os.path.join(home_claude, "projects"))
     ap.add_argument("--archive", default=None, help="default TMP_ARCHIVE_DIR, else ~/.local/state/claude-orchestrator/tmp-archive")
@@ -555,6 +572,7 @@ def main(argv):
                     help="skip a move that would take the archive filesystem to this df used%%")
     ap.add_argument("--uid", type=int, default=os.getuid(), help=argparse.SUPPRESS)
     a = ap.parse_args(argv)
+    a.apply = a.apply or (a.auto and conf.number(settings, "TMP_MOVER_APPLY") == 1)
     if a.notes is None:
         a.notes = notes_default(settings)
     prod_root = default_root(settings)
@@ -830,6 +848,7 @@ def main(argv):
                         continue
                     log(f"WOULD MOVE {label!r} ({human(nbytes)}) -> {dst!r}" + owner_tag(session))
                     moved += 1
+                    moved_bytes += nbytes
                     continue
 
                 changed = closed_dirs(src)
@@ -957,7 +976,13 @@ def main(argv):
         log(f"ignored {len(not_projects)} top-level dir(s) with no {a.projects}/<name>: "
             + ", ".join(repr(n) for n in not_projects[:8]) + (" ..." if len(not_projects) > 8 else ""))
     verb = "moved" if a.apply else "would move"
-    log(f"end {mode}: {verb} {moved} ({human(moved_bytes) if a.apply else '-'}), skipped {skipped}, failed {failed}")
+    log(f"end {mode}: {verb} {moved} ({human(moved_bytes)}), skipped {skipped}, failed {failed}")
+    if a.tell and moved and not a.apply:
+        problem = tell(a.tell, f"status: [tmp-scratch-mover/{os.environ.get('TEAM_RUN_ID', 'legacy')}] {moved} scratch directories of "
+                       f"ended sessions ({human(moved_bytes)}) can leave {root}; nothing was moved (TMP_MOVER_APPLY=0). The list: "
+                       "python3 -I bin/tmp-scratch-mover.py; to move them to the archive add --apply. TMP_MOVER_APPLY=1 in "
+                       "tmp-scratch.conf lets the disk/tmp guard do it.")
+        log(f"told {a.tell}" if problem is None else f"WARN could not tell {a.tell}: {problem}")
     return 3 if failed else 0
 
 

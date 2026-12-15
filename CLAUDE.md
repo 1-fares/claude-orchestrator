@@ -253,7 +253,8 @@ Detail for each entry: the README section named, a doc, or the script header.
   `bin/permission-mode-watchdog.sh` (holds the launch permission mode; README
   "Safety and unattended running"), `bin/host-ram-watchdog.sh` and
   `bin/disk-tmp-watchdog.sh` (host guards; the latter runs
-  `bin/rotate-team-logs.sh` and, when `/tmp` fills, `bin/tmp-scratch-mover.py`;
+  `bin/rotate-team-logs.sh` and, when `/tmp` fills, `bin/tmp-scratch-mover.py`,
+  a dry run unless `TMP_MOVER_APPLY=1` in `config/tmp-scratch.conf`;
   README "/tmp scratch and archive retention"), `bin/chrome-supervisor.sh`
   (un-wedges a role hung on a chrome-devtools MCP call), `bin/observer.sh`
   (model-backed adviser and auditor; recommends, never acts; README "The

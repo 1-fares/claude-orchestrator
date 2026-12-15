@@ -106,8 +106,10 @@ poller if one dies.
   `/tmp` is measured against the user's quota as well as `df`, and
   a database restore needs 15 GB free on `/`.
 - `/tmp` scratch: when `/tmp` trips its band the disk/tmp guard starts
-  `bin/tmp-scratch-mover.py`, which moves dead sessions' scratch to an archive and
-  never deletes; a band held two hours becomes one task for the orchestrator.
+  `bin/tmp-scratch-mover.py`. By default that is a dry run, and the orchestrator is
+  told how much scratch of dead sessions could go; with `TMP_MOVER_APPLY=1` in
+  `config/tmp-scratch.conf` it is moved to an archive, never deleted. A band held two
+  hours becomes one task for the orchestrator.
   `bin/aside-retention.py` (cron) asks each owner once about old archived or
   set-aside scratch; removal is opt-in (`--delete`). The mover needs `lsof` and
   Linux's `/proc`; without `lsof`, or with a docker client or socket that does not

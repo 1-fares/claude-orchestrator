@@ -1002,7 +1002,7 @@ on every call. Opt-outs, each `=1`: `API_WATCHDOG_DISABLED`,
 | `permission-mode-watchdog.sh` | hold every pane in the permission mode the run was launched with, so drift cannot park the run on a confirmation prompt | `launch-team.sh`, `start-orchestrator.sh` (incl. recovery), `add-role.sh`, and self-healed by `tmux-watchdog.sh` | `stop-team.sh`, `panic.sh` (also via `reset.sh`), `cleanup.sh --force` |
 | `tmux-watchdog.sh` | detect tmux-server crash, snapshot panes, self-heal the daemons marked "self-healed" in this table | `launch-team.sh`, `start-orchestrator.sh` (incl. recovery), `add-role.sh` | `stop-team.sh`, `panic.sh` (also via `reset.sh`), `cleanup.sh --force` |
 | `host-ram-watchdog.sh` | host OOM guard; writes the band marker `bin/gates/heavy-work-gate.sh` reads | `launch-team.sh`, `start-orchestrator.sh` (incl. recovery), `add-role.sh`, and self-healed by `tmux-watchdog.sh` | `stop-team.sh`, `panic.sh` (also via `reset.sh`), `cleanup.sh --force` |
-| `disk-tmp-watchdog.sh` | disk / tmp usage guard; starts `bin/tmp-scratch-mover.py` when `/tmp` trips its band (see [below](#tmp-scratch-and-archive-retention)); also runs `bin/rotate-team-logs.sh` once per cycle to cap run-log size | `launch-team.sh`, `start-orchestrator.sh` (incl. recovery), `add-role.sh`, and self-healed by `tmux-watchdog.sh` | `stop-team.sh`, `panic.sh` (also via `reset.sh`), `cleanup.sh --force` |
+| `disk-tmp-watchdog.sh` | disk / tmp usage guard; starts `bin/tmp-scratch-mover.py`, by default as a dry run, when `/tmp` trips its band (see [below](#tmp-scratch-and-archive-retention)); also runs `bin/rotate-team-logs.sh` once per cycle to cap run-log size | `launch-team.sh`, `start-orchestrator.sh` (incl. recovery), `add-role.sh`, and self-healed by `tmux-watchdog.sh` | `stop-team.sh`, `panic.sh` (also via `reset.sh`), `cleanup.sh --force` |
 | `chrome-supervisor.sh` | un-wedge roles stuck on a hung chrome MCP call (not self-healed) | `launch-team.sh`, `start-orchestrator.sh` (incl. recovery), `add-role.sh` | `stop-team.sh`, `panic.sh` (also via `reset.sh`), `cleanup.sh --force` |
 | `observer.sh` | periodic model-backed advice and audit; recommends, never acts | `launch-team.sh`, `start-orchestrator.sh` (incl. recovery), `add-role.sh`, and self-healed by `tmux-watchdog.sh` | `stop-team.sh`, `panic.sh` (also via `reset.sh`), `cleanup.sh --force` |
 | intake poller (optional; `$INTAKE_POLLER` or `<working-tree>/scripts/poller.py`) | ping the orchestrator on external traffic | `launch-team.sh`, `start-orchestrator.sh` (incl. recovery), `add-role.sh`, and self-healed by `tmux-watchdog.sh` | `stop-team.sh`, `panic.sh` (also via `reset.sh`), `cleanup.sh --force` |
@@ -1047,17 +1047,21 @@ fail. Three parts deal with that:
   measure `/tmp` against the limit that is reached first: the larger of `df` and
   this user's quota use ([`bin/lib/disk-tmp.sh`](./bin/lib/disk-tmp.sh)). Without
   a user quota on the mount it is `df` alone.
-- **The mover.** When `/tmp` enters WARN or FREEZE the watchdog starts
-  [`bin/tmp-scratch-mover.py --apply`](./bin/tmp-scratch-mover.py), which moves the
-  scratch of dead sessions to an archive on disk and never deletes any. Where `/tmp` is
-  part of the root file system it refuses to run: a move there would free nothing.
+- **The mover.** [`bin/tmp-scratch-mover.py`](./bin/tmp-scratch-mover.py) lists the
+  scratch of dead sessions and why the rest stays; with `--apply` it moves them to an
+  archive on disk. It never deletes any. Where `/tmp` is part of the root file system
+  it refuses to run: a move there would free nothing. When `/tmp` enters WARN or
+  FREEZE the watchdog starts it, at most once an hour. **By default that is a dry
+  run**: nothing moves, and the orchestrator gets one bus message with the number and
+  size of the directories that could go. `TMP_MOVER_APPLY=1` in
+  `config/tmp-scratch.conf` lets the watchdog move them; set it once a few dry runs
+  have named nothing that is still wanted.
   A session moves only when its transcript is a day old, nothing in it was written
   for as long, and no process, open file, live session (its record or its
   transcript), mount, docker container or note still refers to it; the header lists
   every condition. Whatever cannot be read or asked (a docker that does not answer,
   a process that hides its files) keeps everything in place, and the log says so.
-  Without `--apply` it prints what it would move and why the rest stays. A band held
-  for two hours sends one bus task to the orchestrator.
+  A band held for two hours sends one bus task to the orchestrator.
 - **Retention.** [`bin/aside-retention.py`](./bin/aside-retention.py) lists what has
   been unchanged for more than seven days in the archive, or in the directory where
   roles set large scratch aside by hand. In the archive only the mover's own
@@ -1090,6 +1094,7 @@ stands in for a bad value:
 | `TMP_ASIDE_DIR` | `$TEAM_DIR/tmp-aside` | where roles set scratch aside, as `<role>/<entry>/` |
 | `TMP_MOVER_PROJECTS_DIR`, `TMP_MOVER_SESSIONS_DIR` | `~/.claude/projects`, `~/.claude/sessions` | Claude Code's transcripts and live session records |
 | `TMP_MOVER_NOTES` | `tasks/`, `$TEAM_DIR`, `$TEAM_DIR/handoff` | notes whose mention of a session or scratchpad keeps it |
+| `TMP_MOVER_APPLY` | 0 | 1: the watchdog moves dead sessions' scratch; 0: it only says what could go |
 | `TMP_MOVER_MIN_AGE_H` | 24 | hours a session and its scratch must have been idle |
 | `TMP_MOVER_MAX_ARCHIVE_PCT` | 84 | no move takes the archive's file system to this used percentage |
 | `TMP_SCRATCH_UNREADABLE_OK` | `systemd`, `sshd`, `ssh-agent` and similar | processes that hide their cwd and files and may run all the same; any other one that does stops every move and removal |
@@ -1097,7 +1102,9 @@ stands in for a bad value:
 | `ASIDE_RETENTION_ASK_MAX_CHARS` | 3000 | a longer ask names a list file instead |
 
 The watchdog's side is set in its environment: `DTW_MOVER` (empty disables the
-mover), `DTW_MOVER_TIMEOUT`, `DTW_PERSIST_S` (7200) and `DTW_PERSIST_TO` (who gets
+mover), `DTW_MOVER_TIMEOUT`, `DTW_MOVER_GAP_S` (3600, the least time between two
+starts), `DTW_REPEAT_S` (3600, how long an announced band is not announced again
+unless it is worse than the last one announced), `DTW_PERSIST_S` (7200) and `DTW_PERSIST_TO` (who gets
 the task when a band is held; default the orchestrator), the `DTW_TMP_*_PCT` bands,
 and `DTW_TMP_QUOTA_DF_PCT` (80), the `df` percentage at which a quota that cannot
 be read is taken to be full.

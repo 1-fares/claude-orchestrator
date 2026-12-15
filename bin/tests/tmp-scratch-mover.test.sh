@@ -20,7 +20,7 @@ no(){ printf '  FAIL %s\n       %s\n' "$1" "${2:-}"; fail=$((fail+1)); }
 command -v lsof >/dev/null || { echo "SKIP: lsof is not installed, and without it the mover moves nothing"; exit 0; }
 # Only config/tmp-scratch.conf and the options below decide what a run acts on.
 unset TEAM_DIR DEPLOY_DIR TMP_SCRATCH_ROOT TMP_ARCHIVE_DIR TMP_ASIDE_DIR TMP_MOVER_PROJECTS_DIR TMP_MOVER_SESSIONS_DIR \
-  TMP_MOVER_NOTES TMP_MOVER_MIN_AGE_H TMP_MOVER_MAX_ARCHIVE_PCT TSM_TEST_ROOT
+  TMP_MOVER_NOTES TMP_MOVER_APPLY TMP_MOVER_MIN_AGE_H TMP_MOVER_MAX_ARCHIVE_PCT TSM_TEST_ROOT
 export TMP_SCRATCH_CONF="$repo/config/tmp-scratch.conf"
 # A docker of the test's own comes first on PATH: the host's containers decide nothing here.
 FB="$W/fakebin"; mkdir -p "$FB"; export PATH="$FB:$PATH" TSM_FAKE_DOCKER=""
@@ -649,6 +649,23 @@ gone8 26 && grep -q "^$PJ	$(u 26)	$day	done\$" "$FL" && [ "$(load 'r = m.read_fa
 mk8 27; settle; chmod 400 "$FL"; out="$(run8 --apply)"; chmod 600 "$FL"
 if [ "$(id -u)" = 0 ]; then ok "root writes any file: the unwritable record is not tested here"
 else kept8 27 "the attempt cannot be recorded in $FL (after the rename; put back)" && ok "an attempt that cannot be recorded is not made" || no "no record no copy" "$(grep "$(u 27)" <<<"$out")"; fi
+
+echo "== 14. --auto and --tell, as the disk/tmp guard starts it"
+settle; run8 --apply >/dev/null; mk8 31; mk8 32; settle   # first what the sections above left to move
+printf 'import os, sys\nopen(os.environ["TSM_STUB_SENT"], "a").write("|".join(sys.argv[1:]) + "\\n"); sys.exit(int(os.environ.get("TSM_STUB_RC", "0")))\n' > "$W/bus.py"
+auto() { : > "$W/sent"; out="$(TSM_BUS_SEND="$W/bus.py" TSM_STUB_SENT="$W/sent" TEAM_RUN_ID=rTEST run8 --auto --tell orchestrator)"; rc=$?; }
+grep -q '^TMP_MOVER_APPLY=0$' "$repo/config/tmp-scratch.conf" && [ "$(load 'print(m.conf.DEFAULTS["TMP_MOVER_APPLY"])')" = 0 ] && ok "TMP_MOVER_APPLY is 0 by default" || no "default" ""
+auto
+[ "$rc" = 0 ] && [ -d "$R8/$PJ/$(u 31)" ] && [ -d "$R8/$PJ/$(u 32)" ] && grep -q "end dry-run: would move 2 ([0-9.]*[BKMG])" <<<"$out" && ok "--auto is then a dry run, whose last line has the size" || no "auto dry run" "rc=$rc $out"
+[ "$(grep -c . "$W/sent")" = 1 ] && grep -q "^--name|tmp-scratch-mover|--to|orchestrator|--text|status: \[tmp-scratch-mover/rTEST\] 2 scratch directories of ended sessions ([0-9.]*[BKMG]) can leave $R8; nothing was moved (TMP_MOVER_APPLY=0)" "$W/sent" \
+  && ok "... and tells the named role how much could go, in one message" || no "tell" "$(cat "$W/sent")"
+TSM_STUB_RC=1 auto; [ "$rc" = 0 ] && grep -q 'WARN could not tell orchestrator: rc 1' <<<"$out" && ok "a message that fails is logged and changes nothing else" || no "tell failed" "rc=$rc $out"
+TMP_MOVER_APPLY=yes auto; [ "$rc" = 2 ] && grep -q 'TMP_MOVER_APPLY=yes is not a whole number from 0 to 1' <<<"$out" && ok "any other value is refused" || no "bad value" "rc=$rc $out"
+TMP_MOVER_APPLY=1 run8 >/dev/null; [ -d "$R8/$PJ/$(u 31)" ] && ok "the setting alone, without --auto, moves nothing" || no "setting alone" ""
+TMP_MOVER_APPLY=1 auto
+[ "$rc" = 0 ] && gone8 31 && gone8 32 && [ ! -s "$W/sent" ] && ok "with TMP_MOVER_APPLY=1 --auto moves, and tells nobody" || no "auto apply" "rc=$rc $(cat "$W/sent") $out"
+mk8 33; settle; TMP_MOVER_APPLY=0 run8 --apply >/dev/null; gone8 33 && ok "--apply moves whatever the setting says" || no "apply" ""
+auto; grep -q 'end dry-run: would move 0 ' <<<"$out" && [ ! -s "$W/sent" ] && ok "a dry run that finds nothing to move tells nobody" || no "nothing to tell" "$(cat "$W/sent") $out"
 
 printf '\ntmp-scratch-mover: %d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ] && [ "$pass" -gt 0 ]

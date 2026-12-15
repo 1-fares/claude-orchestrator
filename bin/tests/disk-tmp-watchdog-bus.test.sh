@@ -60,9 +60,9 @@ line="${LOGS[0]:-}"
 timeout() { return 124; }
 LOGS=(); bus_send "status: x"
 unset -f timeout
-[[ "${LOGS[0]:-}" == *"rc=124: timed out after 7s"* ]] && ok "an expired timeout is named: ${LOGS[0]}" || no "timeout line" "${LOGS[*]}"
+[[ "${LOGS[0]:-}" == *"(rc=124: timed out after 7s): may have been delivered, not sent again" ]] && ok "an expired timeout is named, and that it may have been delivered: ${LOGS[0]}" || no "timeout line" "${LOGS[*]}"
 
-echo "== the main loop delivers every band change through band_change_notify"
+echo "== band_say delivers every announcement through band_change_notify"
 n="$(grep -cE 'band_change_notify "(🔴|🟠|🟢) \[disk-tmp/' "$DTW")"
 [ "$n" -eq 3 ] && ok "FREEZE, WARN and CLEAR call band_change_notify (3 sites)" || no "call sites" "n=$n"
 n="$(grep -cE '^[[:space:]]*(\[ -n "\$cur_band" \] && )?notify "' "$DTW")"
