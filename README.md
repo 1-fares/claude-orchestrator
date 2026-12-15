@@ -684,7 +684,13 @@ the watchdog sends the **orchestrator** one wake-up nudge saying the outage may
 be over (deduped per `USAGE_WAKE_DEDUPE_SEC`, default 3600s): workers resume
 their own aborted turns when usage returns, but an orchestrator that was idle at
 its prompt when the outage began has no turn to resume, and without the nudge a
-fully recovered team sat undispatched until a human noticed.
+fully recovered team sat undispatched until a human noticed. Claude Code 2.1.330
+and later puts a prompt refused at the limit back into the input box. The resume
+nudge submits such a held prompt first only when it is exactly one of the last
+five texts the engine sent to that pane (kept per tmux pane under
+`$TEAM_DIR/health/ti-sent/`), or the visible end of one in a scrolled box; any
+other text in the box is a person's and is left alone, and the retry is logged
+`NOT typed` with the reason.
 
 **Native usage wait.** A role listed in `config/usage-native.roles` (or
 `$DEPLOY_DIR/usage-native.roles`, or the file named by
@@ -777,7 +783,10 @@ uncommitted tracked change. The orchestrator is never cleared by this path.
 
 The clear is driven synchronously by `dispatch.sh` with the observed typing of
 `bin/lib/tmux-input.sh` (it refuses a menu, a dialog or typed text, and confirms each
-submit). If `/clear` cannot be typed, nothing happened and the bus line goes out. If
+submit). A re-brief taller than the input box scrolls it (the top border reads
+`↑ N more`); the typing is confirmed on the visible end, compared without whitespace
+because a long path wraps mid-word, and Enter is pressed again only while the box holds
+only the text being sent. If `/clear` cannot be typed, nothing happened and the bus line goes out. If
 `/clear` went in and the re-brief did not, the script says so and exits 1;
 `--rebrief-only` types the re-brief alone. Every path is a line in
 `$TEAM_DIR/dispatch.log`. Not built yet: clearing an idle worker at a boundary from the

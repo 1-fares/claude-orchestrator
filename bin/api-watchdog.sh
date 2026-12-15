@@ -811,11 +811,16 @@ scan_once() {
             tmux send-keys -t "$wid" Escape 2>/dev/null || true
             sleep 0.4
           fi
-          tmux_submit "$wid" "try again — the usage limit may have reset; resume your current unit where you left off"
+          # The role is in a usage episode here, so a prompt of ours that Claude Code put back into the box at the
+          # limit may be submitted first (TI_HELD_OK, bin/lib/tmux-input.sh).
+          TI_REFUSED=""; TI_HELD_SUBMITTED=""
+          if TI_HELD_OK=1 tmux_submit "$wid" "try again — the usage limit may have reset; resume your current unit where you left off" 2>/dev/null; then _typed=""
+          else _typed=" NOT typed: ${TI_REFUSED:-send failed}"; fi
+          [ -n "${TI_HELD_SUBMITTED:-}" ] && _typed="$_typed (held prompt of ours submitted first)"
           retries=$((retries + 1)); last_retry=$nowts
           echo "$nowts" > "$_unf"
           _old=""; [ "$_nact" = old-dialog ] && _old=" (role on the usage-native list, but the old usage dialog shows: the native wait is not in effect, typed as before)"
-          echo "$(iso "$nowts") [$name] usage-retry $retries (cadence ${_cadence}s)$_old" >> "$af"
+          echo "$(iso "$nowts") [$name] usage-retry $retries (cadence ${_cadence}s)$_old$_typed" >> "$af"
         fi
         persist "$hf" "stalled-usage" "$retries" "$last_retry" "$since" "$fp" "$fp_since" "$nudge_fp" "$nudge_count" "$last_nudge"
         continue

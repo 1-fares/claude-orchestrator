@@ -136,6 +136,18 @@ scenario() {
   [ "$(grep -cw 'Escape' "$SENDLOG")" = "2" ] && ok "$label: one Escape per retry (2 retries)" || bad "$label: Escape count $(grep -cw 'Escape' "$SENDLOG") (want 2)"
 }
 
+# A retry that cannot be typed says so. A person's draft in the input box under the usage notice:
+# bin/lib/tmux-input.sh refuses the box before any key, and the audit line names the refusal instead of reading as a
+# plain usage-retry. Runs first, on the fresh run dir; the scenario below starts its own.
+label="untyped retry"
+hf="$TD/health/testrole.json"; af="$TD/audit/api-watchdog/testrole.log"
+printf '%s\n' "  ⎿  You've hit your session limit · resets 3pm (UTC)" '────────' '❯ half-typed words' '────────' '  -- INSERT --' > "$PANEFILE"
+run_once
+[ "$(jq -r '.state // "?"' "$hf" 2>/dev/null)" = "stalled-usage" ] && ok "$label: classified stalled-usage (positive control)" || bad "$label: not stalled-usage"
+grep -qE 'usage-retry 1 \(cadence [0-9]+s\) NOT typed: the box holds typed text: half-typed words' "$af" 2>/dev/null \
+  && ok "$label: logged NOT typed with the reason" || bad "$label: audit: $(grep usage-retry "$af" 2>/dev/null | tail -1)"
+! grep -q -- ' -l ' "$SENDLOG" && ok "$label: nothing typed over the draft" || bad "$label: typed over the draft: $(grep -- ' -l ' "$SENDLOG" | head -1)"
+
 scenario usage-limit "$PANE_USAGE"
 # The out-of-credits pane is deliberately NOT a scenario here: this engine
 # classifies it as awaiting-input, not stalled-usage, so it exercises a
