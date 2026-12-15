@@ -103,7 +103,8 @@ poller if one dies.
   the run logs). `bin/gates/heavy-work-gate.sh` reads their bands; the heavy-run
   queue (`bin/heavy-run.sh`) asks it before each run, and a role or a brief's
   `verify:` line can call it before heavy local work.
-  `/tmp` is measured against the user's quota as well as `df`.
+  `/tmp` is measured against the user's quota as well as `df`, and
+  a database restore needs 15 GB free on `/`.
 - `/tmp` scratch: when `/tmp` trips its band the disk/tmp guard starts
   `bin/tmp-scratch-mover.py`, which moves dead sessions' scratch to an archive and
   never deletes; a band held two hours becomes one task for the orchestrator.

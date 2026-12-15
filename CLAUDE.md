@@ -259,7 +259,8 @@ Detail for each entry: the README section named, a doc, or the script header.
   (model-backed adviser and auditor; recommends, never acts; README "The
   observer audit").
 - `bin/gates/heavy-work-gate.sh [--label X]`: exits 1 while host RAM or disk/tmp
-  headroom is in a warn or freeze band; run it before heavy local work.
+  headroom is in a warn or freeze band; run it before heavy local work. Before a
+  database restore add `--restore`: it then also refuses when `/` is short of space.
 - `bin/aside-retention.py [--ask] [--delete]` (cron) and `keep <entry>`: asks the
   owner of scratch archived or set aside over a week ago once, and with `--delete`
   removes what nobody claimed within a day. Scratch a role sets aside by hand goes

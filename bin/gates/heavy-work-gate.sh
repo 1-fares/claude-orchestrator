@@ -15,15 +15,19 @@
 # Usage:
 #   bin/gates/heavy-work-gate.sh [--label "<what>"]    # exit 0 = OK to run; nonzero = REFUSE
 #   e.g. before a full local suite:  bin/gates/heavy-work-gate.sh --label "jest full suite" && npm test
-# Exit: 0 OK; 1 REFUSE (WARN/FREEZE band); 2 usage/unreadable.
+#   before a database restore:  bin/gates/heavy-work-gate.sh --restore --label "pg_restore of the test dump"
+#   (a restore is also refused while / has HWG_RESTORE_MIN_FREE_GB or less free; see below)
+# Exit: 0 OK; 1 REFUSE (WARN/FREEZE band, or the restore floor); 2 usage/unreadable.
 set -uo pipefail
 
 LABEL="heavy work"
+RESTORE=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --label) [ $# -ge 2 ] || { echo "heavy-work-gate: --label needs a value" >&2; exit 2; }
              LABEL="$2"; shift 2 ;;
-    -h|--help) sed -n '2,18p' "$0"; exit 0 ;;
+    --restore) RESTORE=1; shift ;;
+    -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
     *) echo "heavy-work-gate: unknown arg '$1'" >&2; exit 2 ;;
   esac
 done
@@ -65,6 +69,39 @@ if [ "$dt_band" != "OK" ]; then
   echo "producer. Reclaim first (docker volume/image prune of UNUSED only; clear stale /tmp scratch" >&2
   echo "after confirming no live test holds it), or run on CI. Override only with operator sign-off." >&2
   exit 1
+fi
+# --- restore free-space floor ---
+# A database restore writes several GB to / at once, and a few in a row can fill it while both bands
+# still read clear. A restore is recognised by --restore, or by a label naming one: the word
+# "restore", "pg_restore" or "pgrestore", any case ("restoreMocks" is not a restore). It is refused
+# while / has HWG_RESTORE_MIN_FREE_GB or less available (default 15; an integer 1 to 9999, anything
+# else is the default). An unreadable df refuses too: a restore is the one job that can fill / by
+# itself. Test seam: HWG_ROOT_AVAIL_KB, honoured only with DTW_TEST_SEAMS=1.
+label_lc="$(printf '%s' "$LABEL" | tr '[:upper:]' '[:lower:]')"
+restore_re='(^|[^a-z0-9])(pg_?)?restore([^a-z0-9]|$)'
+if [[ "$label_lc" =~ $restore_re ]]; then RESTORE=1; fi
+if [ "$RESTORE" = 1 ]; then
+  min_gb="${HWG_RESTORE_MIN_FREE_GB:-15}"
+  # Bound the length before any arithmetic: a 20-digit value overflows $(( )) and could pass a restore.
+  case "$min_gb" in ''|*[!0-9]*|?????*) min_gb=15 ;; esac
+  min_gb=$(( 10#$min_gb ))
+  [ "$min_gb" -ge 1 ] || min_gb=15
+  if [ "${DTW_TEST_SEAMS:-0}" = 1 ] && [ -n "${HWG_ROOT_AVAIL_KB:-}" ]; then
+    avail_kb="$HWG_ROOT_AVAIL_KB"
+  else
+    avail_kb="$(df -Pk / 2>/dev/null | awk 'NR==2 {print $4}')"
+  fi
+  case "$avail_kb" in
+    ''|*[!0-9]*|????????????????*)
+      echo "heavy-work-gate: REFUSE ${LABEL}: a restore needs more than ${min_gb}G free on /, and the free space on / could not be read." >&2
+      exit 1 ;;
+  esac
+  if [ "$avail_kb" -le $(( min_gb * 1024 * 1024 )) ]; then
+    echo "heavy-work-gate: REFUSE ${LABEL}: a restore needs more than ${min_gb}G free on /, and / has $(( avail_kb / 1024 / 1024 ))G free ($(( avail_kb / 1024 ))M)." >&2
+    echo "Free space on / first (docker volume/image prune of UNUSED only, old restore dumps). Lower the" >&2
+    echo "floor (HWG_RESTORE_MIN_FREE_GB) only with operator sign-off." >&2
+    exit 1
+  fi
 fi
 echo "heavy-work-gate: OK — RAM ${ram}% used, swap ${swap}%; / ${root_pct:-?}% , /tmp ${tmp_pct:-?}% (${LABEL} may run)."
 exit 0
