@@ -83,7 +83,7 @@ echo "3. the wedge clears before a push is delivered"
 new_case; scan 0 500; scan 0 500
 retryf && ok "fixture: a retry is due" || bad "fixture: no retry file"
 moving 1; scan 10 500
-AF | grep -q RECOVERED-STUCK && ! retryf && ok "recovery removes the retry" || bad "after recovery: $(AF | tail -2)"
+grep -q RECOVERED-STUCK <<<"$(AF)" && ! retryf && ok "recovery removes the retry" || bad "after recovery: $(AF | tail -2)"
 moving 2; scan 400 200
 [ "$(attempts)" = 1 ] && ok "no page about a wedge that is over" || bad "attempts $(attempts)"
 

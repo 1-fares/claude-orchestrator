@@ -31,7 +31,7 @@ listener() {  # <role> <claude pid>: a stand-in listener, its pid in the inbox
 sleep 600 >/dev/null 2>&1 & CC=$!; pids+=("$CC"); export STOP_OBSERVER_CC_PID="$CC"
 sleep 600 >/dev/null 2>&1 & CC2=$!; pids+=("$CC2")
 listener orchestrator "$CC"; listener worker "$CC2"
-for _ in $(seq 50); do tr '\0' ' ' < "/proc/${pids[2]}/cmdline" | grep -q _pump && break; sleep 0.1; done
+for _ in $(seq 50); do grep -q _pump <<<"$(tr '\0' ' ' < "/proc/${pids[2]}/cmdline")" && break; sleep 0.1; done
 
 NOW="$(date -u +%s)"
 iso() { date -u -d "@$1" +%Y-%m-%dT%H:%M:%SZ; }
@@ -116,7 +116,7 @@ mkdir "$W/inbox2"
     printf "{}" | env -u STOP_OBSERVER_CC_PID BUS_INBOX_DIR="$1/inbox2" bash "$2" 2> "$1/err"; echo $? > "$1/rc"' x "$W" "$HOOK" ) & e2e=$!
 for _ in $(seq 50); do [ -s "$W/cc" ] && break; sleep 0.1; done
 python3 "$W/fk/bus-inbox.py" _pump orchestrator "$(cat "$W/cc")" >/dev/null 2>&1 & pids+=($!); p=$!
-for _ in $(seq 50); do tr '\0' ' ' < "/proc/$p/cmdline" | grep -q _pump && break; sleep 0.1; done
+for _ in $(seq 50); do grep -q _pump <<<"$(tr '\0' ' ' < "/proc/$p/cmdline")" && break; sleep 0.1; done
 echo "$p 0" > "$W/inbox2/orchestrator.pid"; wait "$e2e"
 rc="$(cat "$W/rc" 2>/dev/null)"; : > "$W/out"
 blocked && ok "the session is found by its process tree -> blocked" || no "process tree: $(said)"
