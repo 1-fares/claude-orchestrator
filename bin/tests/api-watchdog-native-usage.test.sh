@@ -21,16 +21,13 @@
 #
 # Runs the REAL api-watchdog --once against a stand-in tmux (no tmux server, bus, ntfy or real status hook is
 # reached). Transcripts are fixtures in the scratch directory, read through USAGE_WALL_PROJECTS_DIR,
-# WATCHDOG_SESSIONS_DIR and COMPACT_PROJECT_DIR. Everything lives under one fixed scratch directory, removed on
-# exit; a lock on this file serialises two runs.
+# WATCHDOG_SESSIONS_DIR and COMPACT_PROJECT_DIR. Everything lives under one scratch directory made for this run and
+# removed on exit, so two runs do not share it.
 set -uo pipefail
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 . "$repo/bin/tests/lib/isolate.sh"
-exec 8<"${BASH_SOURCE[0]}"
-flock -w 600 8 || { echo "FAIL another run of this test holds its lock" >&2; exit 2; }
-rm -rf /tmp/orch-test-api-watchdog-native-usage
-trap 'rm -rf /tmp/orch-test-api-watchdog-native-usage' EXIT
-S=/tmp/orch-test-api-watchdog-native-usage
+S="$(mktemp -d "${TMPDIR:-/tmp}/orch-test-api-watchdog-native-usage.XXXXXX")" || exit 1
+trap 'rm -rf "${S:?}"' EXIT
 mkdir -p "$S/bin" "$S/sessions" || exit 1
 
 pass=0; fail=0
@@ -43,7 +40,7 @@ bad() { printf '  FAIL %s\n' "$1"; [ -n "${2:-}" ] && printf '       %s\n' "$2";
 # pid is $S/pane-pid: 0 resolves no transcript, 4242 the session file of scenario 1.
 cat > "$S/bin/tmux" <<'FAKE'
 #!/usr/bin/env bash
-S=/tmp/orch-test-api-watchdog-native-usage
+S="${0%/bin/tmux}"   # the scratch directory: this file is $S/bin/tmux, found through PATH
 while [ "${1:-}" = "-L" ] || [ "${1:-}" = "-f" ]; do shift 2; done
 cmd="${1:-}"; shift || true
 tgt=""; prev=""
@@ -70,7 +67,7 @@ exit 0
 FAKE
 cat > "$S/bin/status-hook" <<'HOOK'
 #!/usr/bin/env bash
-printf '%s|%s|%s\n' "$1" "$2" "$3" >> /tmp/orch-test-api-watchdog-native-usage/hook-calls
+printf '%s|%s|%s\n' "$1" "$2" "$3" >> "${0%/bin/status-hook}/hook-calls"
 HOOK
 chmod +x "$S/bin/tmux" "$S/bin/status-hook"
 printf '# test list\nimplementer\n' > "$S/native.roles"

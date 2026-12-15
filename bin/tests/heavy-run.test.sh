@@ -15,9 +15,9 @@
 #   the clone. 13: the queue file: a lone waiter leaves no line when admitted or when it gives up; a line of the run
 #   that holds a slot (pid and start time) does not hold a later run back; an empty queue file means no waiters.
 # Host memory, load and bands come from files and a stub (HEAVY_RUN_MEMINFO, HEAVY_RUN_LOADAVG, HEAVY_RUN_BAND_GATE),
-# reports go to a file (HEAVY_RUN_REPORT_CMD), so nothing depends on the real host. Scratch at one literal path,
-# removed at entry and exit: do not run two copies at once. Every signal goes to a process this test started (the
-# final sweep checks each pid's environment for this run's marker). HEAVY_RUN_UNDER_TEST=<file> runs another runner.
+# reports go to a file (HEAVY_RUN_REPORT_CMD), so nothing depends on the real host. Scratch in one directory made for
+# this run and removed at exit, so two runs do not disturb each other. Every signal goes to a process this test started
+# (the final sweep checks each pid's environment for this run's marker). HEAVY_RUN_UNDER_TEST=<file> runs another runner.
 set -uo pipefail
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 # bin/heavy-run.sh sources bin/team-env.sh when TEAM_DIR is unset (section 12): throwaway run ids first.
@@ -26,14 +26,12 @@ HR="${HEAVY_RUN_UNDER_TEST:-$repo/bin/heavy-run.sh}"
 export NOTIFY_SINK=/dev/null WATCH_ALERT_SINK=/dev/null
 unset TMUX TMUX_PANE TEAM_ROLE INTER_SESSION_NAME DEPLOY_DIR HEAVY_RUN_SCOPE_CMD HEAVY_RUN_PROC_CGROUP HEAVY_RUN_CGROUP_ROOT
 export HRTEST_MARK="hrt-$$-$RANDOM"
-T=/tmp/heavy-run-test
-rm -rf /tmp/heavy-run-test
-mkdir -p /tmp/heavy-run-test || { echo "FAIL mkdir /tmp/heavy-run-test"; exit 1; }
+T="$(mktemp -d "${TMPDIR:-/tmp}/orch-test-heavy-run.XXXXXX")" || { echo "FAIL mktemp"; exit 1; }   # no space in it: $T is used unquoted in commands
 mine=()
 ours() { grep -qx "HRTEST_MARK=$HRTEST_MARK" <<<"$({ tr '\0' '\n' < "/proc/$1/environ"; } 2>/dev/null)"; }
 _end() {
   local p; for p in "${mine[@]}"; do ours "$p" && kill -KILL "$p" 2>/dev/null; done
-  rm -rf /tmp/heavy-run-test
+  rm -rf "${T:?}"
 }
 trap _end EXIT; trap 'exit 143' TERM; trap 'exit 130' INT
 # Sections 1-8: one slot, no user scope (section 9 tests the scope with a stub).
@@ -68,6 +66,9 @@ job() { # job <tag> <seconds>: a command that records its start and end and its 
 tget() { tr ' ' '\n' < "$T/$1.t" 2>/dev/null | sed -n "s/^$2=//p" | tail -1; }
 alive() { [ -e "/proc/$1" ] && [ "$(sed 's/.*) //' "/proc/$1/stat" 2>/dev/null | cut -d' ' -f1)" != Z ] && echo alive || echo gone; }
 waitfor() { local i; for i in $(seq 1 100); do eval "$1" && return 0; sleep 0.1; done; return 1; }
+# The last line of --status, read again for up to 5 s until it is $1: a waiting run holds a free slot for the moment it
+# checks memory, load and the band gate.
+last_line() { local i l; for i in $(seq 1 50); do l="$("$HR" --status | tail -1)"; [ "$l" = "$1" ] && break; sleep 0.1; done; echo "$l"; }
 
 echo "1. two heavy runs started together run one after the other"
 "$HR" --label A -- $(job a 2) 2> "$T/a.err" & ra=$!; mine+=("$ra")
@@ -128,7 +129,7 @@ echo "5. short memory holds the run (queued, no slot held) and it starts when me
 printf 'MemTotal: 16000000 kB\nMemAvailable: 5000000 kB\n' > "$T/meminfo"
 "$HR" --label I --max-wait 30 -- $(job i 0) 2>/dev/null & ri=$!; mine+=("$ri")
 sleep 1; ck "PRECONDITION: I waits at 4882 MB" "$([ -e "$T/i.t" ] && echo ran || echo waiting)" waiting
-ck "the waiting run holds no slot (the queue, not a held slot, keeps the order)" "$("$HR" --status | tail -1)" "slot: free"
+ck "the waiting run holds no slot (the queue, not a held slot, keeps the order)" "$(last_line "slot: free")" "slot: free"
 ck "...and is in the queue with its reason" "$("$HR" --status | grep -c "pid=$ri .*state=MemAvailable_4882_MB_at_or_below_6000_MB .*label=I$")" 1
 printf 'MemTotal: 16000000 kB\nMemAvailable: 7000000 kB\n' > "$T/meminfo"
 wait "$ri"; ck "I ran once MemAvailable was over 6000 MB" "$([ -e "$T/i.t" ] && echo ran || echo waiting)" ran
@@ -238,14 +239,14 @@ ck "lock directory replaced while held: the holder takes the new one" "$("$HR" -
 "$HR" --label NEXT8D -- $(job n8d 0) 2>/dev/null; wait "$r8"
 ck "...and the next run started only after the holder ended" "$(python3 -c "print(float('$(tget n8d start)') >= float('$(tget h8d end)'))")" True
 ck "...no overlap reported" "$(grep -c OVERLAP "$T/reports")" 0
-rm -rf /tmp/heavy-run-test/locks.old8
+rm -rf "$T/locks.old8"
 HEAVY_RUN_WATCH_POLL_S=3 "$HR" --label HOLD8O -- $(job h8o 4) 2>/dev/null & r8=$!; mine+=("$r8")
 waitfor "[ -s $T/h8o.t ]"
 mv -- "$T/locks" "$T/locks.old8o"
 "$HR" --label RACE8O -- $(job n8o 5) 2>/dev/null & rn=$!; mine+=("$rn")
 wait "$r8"; wait "$rn"
 ck "lock directory replaced and taken by another run before the holder's guard: one OVERLAP report naming the holder" "$(grep -c "OVERLAP: .*'HOLD8O'" "$T/reports")" 1
-rm -rf /tmp/heavy-run-test/locks.old8o
+rm -rf "$T/locks.old8o"
 printf 'MemTotal: 16000000 kB\nMemAvailable: 5000000 kB\n' > "$T/meminfo"
 HEAVY_RUN_POLL_S=4 "$HR" --label MEMKILL --max-wait 30 -- $(job mk 0) 2>/dev/null & rm8=$!; mine+=("$rm8")
 sleep 1; ck "PRECONDITION: the run waits in the queue for memory" "$("$HR" --status | grep -c "pid=$rm8 .*state=MemAvailable")" 1
@@ -280,7 +281,7 @@ waitfor "[ -s $T/a9c.t ]"
 "$HR" --label B9c -- $(job b9c 0) 2> "$T/b9c.err" & r2=$!; mine+=("$r2")
 sleep 0.8
 ck "9c. MemAvailable 7000 MB, one slot held: the second waits for 6000 + 2500 MB" "$([ -e "$T/b9c.t" ] && echo ran || echo waiting) $(grep -c 'waiting, MemAvailable 7000 MB at or below 8500 MB' "$T/b9c.err")" "waiting 1"
-ck "...status: one of two held, the waiter listed with its reason" "$("$HR" --status | tail -1) $("$HR" --status | grep -c "pid=$r2 .*state=MemAvailable_7000_MB_at_or_below_8500_MB")" "slot: free (1 of 2 held) 1"
+ck "...status: one of two held, the waiter listed with its reason" "$(last_line "slot: free (1 of 2 held)") $("$HR" --status | grep -c "pid=$r2 .*state=MemAvailable_7000_MB_at_or_below_8500_MB")" "slot: free (1 of 2 held) 1"
 wait "$r1" "$r2"
 ck "...it started when the first ended (then 6000 MB is the bound)" "$(python3 -c "print(float('$(tget b9c start)') >= float('$(tget a9c end)'))")" True
 mem 9000; lo 3.50
@@ -401,7 +402,7 @@ ck "10c. --status shows the gate's verdict now" "$(grep -cx "band gate: refuses:
 ck "10d. the gate is called as heavy-work-gate.sh --label heavy-run" "$(sort -u "$T/band.calls")" "--label heavy-run"
 ck "10e. the gate's non-ASCII dash reaches neither the queue nor the messages" \
    "$(LC_ALL=C grep -c '[^ -~]' <<<"$(cat "$T/locks/heavy-run.queue" "$T/bg1.err")")" 0
-rm -f /tmp/heavy-run-test/band.refuse
+rm -f "$T/band.refuse"
 wait "$rb"; ck "10f. the gate passes again: the run starts" "$([ -s "$T/bg1.t" ] && echo ran)" ran
 : > "$T/band.calls"; touch "$T/band.refuse"; mem 5000
 "$HR" --label BG2 --max-wait 30 -- $(job bg2 0) 2>/dev/null & rb=$!; mine+=("$rb")
@@ -410,7 +411,7 @@ ck "10g. while MemAvailable is short the band gate is not asked" "$(wc -l < "$T/
 mem 9000; sleep 1
 ck "10h. memory back: now the gate is asked, and its refusal holds the run" \
    "$([ "$(wc -l < "$T/band.calls")" -ge 1 ] && echo asked) $([ -e "$T/bg2.t" ] && echo ran || echo waiting)" "asked waiting"
-rm -f /tmp/heavy-run-test/band.refuse; wait "$rb"
+rm -f "$T/band.refuse"; wait "$rb"
 "$HR" --label HB -- $(job hb 3) 2>/dev/null & rh=$!; mine+=("$rh")
 waitfor "[ -s $T/hb.t ]"
 : > "$T/band.calls"; touch "$T/band.refuse"
@@ -420,7 +421,7 @@ ck "10i. while the slot is busy the band gate is not asked" "$(wc -l < "$T/band.
 wait "$rh"; sleep 0.6
 ck "10j. the slot free: the gate is asked and still holds the run" \
    "$([ "$(wc -l < "$T/band.calls")" -ge 1 ] && echo asked) $([ -e "$T/bg3.t" ] && echo ran || echo waiting)" "asked waiting"
-rm -f /tmp/heavy-run-test/band.refuse; wait "$rb"
+rm -f "$T/band.refuse"; wait "$rb"
 ck "...and it ran once the gate passed" "$([ -s "$T/bg3.t" ] && echo ran)" ran
 printf 'HEAVY_SLOTS=1\nHEAVY_UNCAPPED_MEMORY_MAX=off\nHEAVY_BAND_GATE=0\n' > "$T/conf"; touch "$T/band.refuse"; : > "$T/band.calls"
 "$HR" --label BG4 -- $(job bg4 0) 2>/dev/null; rcb=$?
@@ -430,7 +431,7 @@ mkconf 1 0 off; : > "$T/reports"
 "$HR" --label BG5 --max-wait 1 -- $(job bg5 0) 2>/dev/null; rcb=$?
 ck "10l. the gate refusing past the bound: exit 75, not run, one report naming the gate and its reason" \
    "$rcb $([ -e "$T/bg5.t" ] && echo ran || echo never) $(grep -c "NOT STARTED after 1s: bin/gates/heavy-work-gate.sh kept refusing (host RAM 90% used / swap 5% (band WARN)) -- 'BG5'" "$T/reports") $(wc -l < "$T/reports")" "75 never 1 1"
-rm -f /tmp/heavy-run-test/band.refuse
+rm -f "$T/band.refuse"
 # The real gate, made deterministic through its own thresholds (bin/lib/host-ram.sh, bin/lib/disk-tmp.sh): a RAM
 # WARN bound of 0 % always trips, bounds of 101 % never do. No watchdog marker is read.
 (
@@ -451,7 +452,7 @@ mkdir -p "$T/shimt"
 printf '#!/usr/bin/env bash\n[ "$1 $2 $3 $4 $5" = "display-message -p -t %%7 #W" ] && echo win-c\n' > "$T/shimt/tmux"; chmod +x "$T/shimt/tmux"
 TEAM_ROLE=role-a INTER_SESSION_NAME=bus-b "$HR" --label WHO1 --max-wait 0 -- true 2>/dev/null
 INTER_SESSION_NAME=bus-b "$HR" --label WHO2 --max-wait 0 -- true 2>/dev/null
-TMUX=/tmp/heavy-run-test/no-socket,1,0 TMUX_PANE=%7 PATH="$T/shimt:$PATH" "$HR" --label WHO3 --max-wait 0 -- true 2>/dev/null
+TMUX="$T/no-socket,1,0" TMUX_PANE=%7 PATH="$T/shimt:$PATH" "$HR" --label WHO3 --max-wait 0 -- true 2>/dev/null
 "$HR" --label WHO4 --max-wait 0 -- true 2>/dev/null
 ck "11a. role-a, bus-b, the window win-c, uid$(id -u)" \
    "$(grep -c "'WHO1' (role-a, pid" "$T/reports") $(grep -c "'WHO2' (bus-b, pid" "$T/reports") $(grep -c "'WHO3' (win-c, pid" "$T/reports") $(grep -c "'WHO4' (uid$(id -u), pid" "$T/reports")" "1 1 1 1"
