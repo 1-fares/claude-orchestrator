@@ -11,6 +11,7 @@ rm -rf /tmp/gate-rm-glob-var-test
 mkdir -p /tmp/gate-rm-glob-var-test
 trap 'rm -rf /tmp/gate-rm-glob-var-test' EXIT
 ERR=/tmp/gate-rm-glob-var-test/err
+export TEAM_DIR=/tmp/gate-rm-glob-var-test/team   # the fail-open log of section 6
 fail=0
 run() { python3 -c 'import json,sys; print(json.dumps({"tool_name":"Bash","tool_input":{"command":sys.argv[1]}}))' "$1" | bash "$G" 2>"$ERR"; }
 block() { run "$1"; rc=$?; if [ "$rc" = 2 ]; then printf '  ok   BLOCK  %s\n' "$1"; else printf '  FAIL BLOCK  %s (rc=%s)\n' "$1" "$rc"; fail=1; fi; }
@@ -154,6 +155,14 @@ EOS'
 echo "5. message names the ruling and the alternative"
 run 'rm -rf /tmp/tmp.*'; grep -q 'no-wildcard-rm ruling' "$ERR" && grep -q 'move it aside' "$ERR" \
   && echo "  ok   message names the ruling and mv-aside" || { echo "  FAIL message: $(cat "$ERR")"; fail=1; }
-echo "6. fails open on malformed input"
-printf 'not json' | bash "$G" >/dev/null 2>&1; [ $? = 0 ] && echo "  ok   malformed payload allowed" || { echo "  FAIL malformed payload blocked"; fail=1; }
+echo "6. fails open on malformed input and on a crash; each skip is one line in the fail-open log"
+SK=/tmp/gate-rm-glob-var-test/team/health/gate-failopen-skips.log
+[ ! -e "$SK" ] && echo "  ok   nothing logged by the rows above" || { echo "  FAIL logged: $(cat "$SK")"; fail=1; }
+printf 'not json, rm' | bash "$G" >/dev/null 2>&1; [ $? = 0 ] && echo "  ok   malformed payload allowed" || { echo "  FAIL malformed payload blocked"; fail=1; }
+grep -q 'rm gate: check no-wildcard-rm not applied (fail open): exit 3: JSONDecodeError' "$SK" && echo "  ok   logged with the reason" || { echo "  FAIL log: $(cat "$SK" 2>&1)"; fail=1; }
+mkdir -p /tmp/gate-rm-glob-var-test/c/bin/hooks /tmp/gate-rm-glob-var-test/c/bin/lib
+cp "$G" /tmp/gate-rm-glob-var-test/c/bin/hooks/; cp "$repo/bin/lib/hook-py.sh" /tmp/gate-rm-glob-var-test/c/bin/lib/
+printf 'raise RuntimeError("injected")\n' > /tmp/gate-rm-glob-var-test/c/bin/lib/gate_rm_glob_var.py
+printf '{"tool_name":"Bash","tool_input":{"command":"rm -f /tmp/*.x"}}' | bash /tmp/gate-rm-glob-var-test/c/bin/hooks/gate-rm-glob-var.sh >/dev/null 2>&1
+[ $? = 0 ] && grep -q 'exit 1: RuntimeError: injected' "$SK" && echo "  ok   a crash: allowed and logged" || { echo "  FAIL crash: $(cat "$SK" 2>&1)"; fail=1; }
 [ "$fail" = 0 ] && echo "gate-rm-glob-var.test: PASS" || { echo "gate-rm-glob-var.test: FAIL"; exit 1; }

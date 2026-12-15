@@ -143,7 +143,9 @@ and `bin/night-janitor.sh` (deterministic expiry), both from cron
 
 **Standing rules and tool gates.** The rules card and the hooks in `bin/hooks/`
 ([docs/STANDING-RULES.md](./docs/STANDING-RULES.md),
-[docs/ENFORCEMENT.md](./docs/ENFORCEMENT.md)).
+[docs/ENFORCEMENT.md](./docs/ENFORCEMENT.md)). A gate whose check fails refuses
+(`bin/lib/hook-py.sh`); a check that allows when it cannot run logs the skip, and
+the observer's audit reports it.
 
 **Role helpers.** `bin/tools/` (`probe-env.sh`, `impact-scan.sh`, `red-green.sh`,
 `diff-summary.sh`) and `bin/gh-attachments.sh` (issue and PR attachments).

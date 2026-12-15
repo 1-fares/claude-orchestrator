@@ -56,13 +56,15 @@ repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 . "$repo/bin/lib/host-verdict.sh"
 # shellcheck source=bin/lib/pid-identity.sh
 . "$repo/bin/lib/pid-identity.sh"
+# shellcheck source=bin/lib/failopen-skips.sh
+. "$repo/bin/lib/failopen-skips.sh"
 # Self-reload: re-exec when this file or a lib it sources changes on disk, so a synced
 # fix takes effect without a restart. 2026-09-02: this daemon kept running 24 August
 # code for nine hours after the fix landed, because only api-watchdog reloaded itself.
 # shellcheck source=bin/lib/self-reload.sh
 . "$repo/bin/lib/self-reload.sh"
 self_reload_init "$0" "$repo/bin/team-env.sh" "$repo/bin/lib/tmux-submit.sh" "$repo/bin/lib/tmux-input.sh" "$repo/bin/lib/observer-nudge.sh" "$repo/bin/lib/self-reload.sh" \
-  "$repo/bin/lib/host-verdict.sh" "$repo/bin/lib/pid-identity.sh"
+  "$repo/bin/lib/host-verdict.sh" "$repo/bin/lib/pid-identity.sh" "$repo/bin/lib/failopen-skips.sh"
 
 interval="${OBSERVER_INTERVAL:-900}"
 model="${OBSERVER_MODEL:-sonnet}"
@@ -320,6 +322,9 @@ gather_audit_evidence() {
     for cls in CLASS-1 CLASS-2 CLASS-3 CLASS-4 SKIPPED; do echo "  $cls: $(grep -c "$cls" "$fcl" 2>/dev/null || :)"; done
     echo "  last 5:"; tail -5 "$fcl" | sed 's/^/    /'
   else echo "  (no fable-calls.log)"; fi
+  echo "GATE CHECKS SKIPPED (fail open) IN THE LAST 24 H (bin/lib/failopen-skips.sh):"
+  local fo; fo="$(failopen_skips "$td" 24)"
+  if [ -n "$fo" ]; then printf '%s\n' "$fo"; else echo "  (none)"; fi
 }
 
 build_prompt() {
@@ -389,7 +394,7 @@ In <= 17 lines, give a concrete recommendation:
 Be specific and brief. Do not suggest acting yourself; the orchestrator decides.
 
 --- AUDIT MANDATE (binding) ---
-After the recommendation block, emit an AUDIT section answering items (a)-(i) with
+After the recommendation block, emit an AUDIT section answering items (a)-(j) with
 evidence from the AUDIT EVIDENCE section of this prompt. "Evidence" means a specific
 log line, timestamp, file state or value, not a restatement of the metrics summary.
 Each item gets one line minimum. "No issues" is valid only with the evidence that
@@ -412,6 +417,9 @@ proves it. Format: "AUDIT-x: PASS|FAIL|UNKNOWN - <evidence>"
 (i) CAPABILITY PROBE: the last probe result must be under 24 h old with zero FAIL;
     name every failed probe (a permission or dependency the team lost) and whether a
     permission change preceded it.
+(j) GATE SKIPS: every gate check that let a call through unchecked (fail open) in the
+    last 24 h, with its log, count and last reason. Any skip is FAIL: a check that cannot
+    run is a defect to fix, not a pass.
 
 AUDIT EVIDENCE (gathered from primary sources by the observer daemon):
 ${audit_evidence:-  (no audit evidence collected)}

@@ -874,14 +874,17 @@ outbound message without a logged draft pass, or a thinking-model subagent past 
 cap, and that write the subagent call log themselves. The same directory holds the gate on
 `rm` with a glob or a variable in the path, the outbound-reply gate and its send recorder,
 a Stop hook that keeps a role from ending its turn with its bus reader unarmed, and the git
-`pre-push` privacy scan. Which hook goes on which event: [`docs/ENFORCEMENT.md`](./docs/ENFORCEMENT.md).
+`pre-push` privacy scan. A gate whose check fails refuses the call, or, where it is meant to
+allow, logs the skip for the observer ([`bin/lib/hook-py.sh`](./bin/lib/hook-py.sh)). Which
+hook goes on which event: [`docs/ENFORCEMENT.md`](./docs/ENFORCEMENT.md).
 
 ### The observer audit
 
 [`bin/observer.sh`](./bin/observer.sh) is a read-only daemon that recommends, never acts.
 Besides sizing the roster it now audits from primary sources every pass (crontab jobs,
 daemon liveness, what reached the phone, ledger freshness, git state per working tree,
-stale markers, the unit table, subagent calls per class) and must cite evidence for each
+stale markers, the unit table, subagent calls per class, gate checks that could not run and
+let a call through) and must cite evidence for each
 item. By default it calls `sonnet` every 15 minutes (`OBSERVER_MODEL`, `OBSERVER_INTERVAL`);
 a stronger model at a lower cadence gives a more thorough audit. While its decision inputs
 are unchanged it skips the model call, but makes one at least every
@@ -1087,7 +1090,8 @@ claude-orchestrator/
 │   ├── run.sh                # the one-command entry point
 │   ├── team-env.sh           # per-clone bus port + tmux session (sourced)
 │   ├── lib/                  # sourced helpers: team-spawn.sh, role-launch.sh, roster.sh,
-│   │                         # notify.sh, self-reload.sh, compaction-detect.sh, status-hook.sh
+│   │                         # notify.sh, self-reload.sh, compaction-detect.sh, status-hook.sh,
+│   │                         # hook-py.sh (hook python, fail closed), failopen-skips.sh
 │   ├── gates/                # non-code gate library
 │   ├── hooks/                # standing-rules hook and the refusing tool gates
 │   ├── tests/                # pure shell tests, one per mechanism; run-all.sh runs them

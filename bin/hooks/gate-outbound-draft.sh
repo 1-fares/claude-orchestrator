@@ -3,8 +3,13 @@
 # (600 characters) needs a Fable draft pass logged as CLASS-4 within the last 30 minutes.
 . "$(dirname "$0")/hooks-common.sh"
 input="$(cat)"
-len="$(printf '%s' "$input" | python3 -c 'import sys,json; d=json.load(sys.stdin); t=d.get("tool_input",{}); print(len(t.get("body_html") or t.get("body") or t.get("text") or t.get("message") or ""))' 2>/dev/null || echo 0)"
-[ "${len:-0}" -gt 600 ] || exit 0
+# The length comes from bin/lib/gate_outbound_draft.py through hook_py: a read that fails refuses. Before, a python
+# failure read as length 0 and the message went out without its draft pass.
+. "$(dirname "$0")/../lib/hook-py.sh" 2>/dev/null \
+  || { echo "BLOCKED (outbound draft gate): bin/lib/hook-py.sh is missing; refused (fail closed)." >&2; exit 2; }
+len="$(printf '%s' "$input" | hook_py "outbound draft gate" 8 "$(dirname "$0")/../lib/gate_outbound_draft.py")" || exit 2
+case "$len" in ''|*[!0-9]*) echo "BLOCKED (outbound draft gate): the length read was '$len', not a number; refused (fail closed)." >&2; exit 2 ;; esac
+[ "$len" -gt 600 ] || exit 0
 now=$(date +%s)
 if [ -f "$_fable_log" ]; then
   while IFS= read -r line; do

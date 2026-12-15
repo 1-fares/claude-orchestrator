@@ -30,10 +30,17 @@
 #      message: an edit raises no notification, so a reader who has already read the
 #      message keeps the old version (measured over a week of corrections: six of fourteen
 #      went as edits, and a wrong claim corrected by an edit stood 9 h 53 min).
+# FAIL CLOSED. The python parts (the parse, the recipient list, the credential check) run from
+# bin/lib/gate_outbound_reply.py through hook_py (bin/lib/hook-py.sh): a crash, a timeout, input
+# they cannot read, or a missing or cut-short file refuses the send. Before, each was an inline
+# `python3 -c` whose failure gave empty fields, and the send went out unchecked.
 # Env: GATE_OUTBOUND_REPLY_DISABLED=1 skips everything (tests of other gates only).
 . "$(dirname "$0")/hooks-common.sh"
 input="$(cat)"   # read stdin before any early exit, or the caller gets a broken pipe
 [ "${GATE_OUTBOUND_REPLY_DISABLED:-0}" = 1 ] && exit 0
+. "$(dirname "$0")/../lib/hook-py.sh" 2>/dev/null \
+  || { echo "BLOCKED (outbound gate): bin/lib/hook-py.sh is missing; refused (fail closed)." >&2; exit 2; }
+_ogr_lib="$(dirname "$0")/../lib/gate_outbound_reply.py"
 # Deployment patterns (python regexes with one capture group): which strings in a
 # body are an environment-gate value and which are a shared-login password.
 # The environment wins over the conf (tests set their own patterns).
@@ -49,28 +56,15 @@ logins="$_td/health/env-logins.json"
 state_dir="$_td/health"
 
 # --- parse the tool call --------------------------------------------------------
-parsed="$(printf '%s' "$input" | python3 -c '
-import sys, json, re, html
-d = json.load(sys.stdin)
-t = d.get("tool_input", {}) or {}
-name = d.get("tool_name", "")
-body = t.get("body_html") or t.get("body") or t.get("text") or t.get("message") or t.get("comment") or ""
-# strip tags, unescape entities, collapse whitespace
-txt = re.sub(r"<[^>]+>", " ", body)
-txt = html.unescape(txt)
-txt = re.sub(r"\s+", " ", txt).strip()
-key = t.get("chat_id") or t.get("channel_id") or t.get("to") or t.get("message_id") or ""
-key = re.sub(r"[^A-Za-z0-9]", "_", str(key))[:80]
-import os
-strip = lambda v: re.sub(r"[.,;:)\]]+$", "", v)   # prose punctuation after a value
-url_re = os.environ.get("GATE_URL_RE", ""); login_re = os.environ.get("GATE_LOGIN_RE", "")
-gates = [strip(v) for v in re.findall(url_re, txt)] if url_re else []
-pws = [strip(v) for v in re.findall(login_re, txt)] if login_re else []
-print(json.dumps({"name": name, "txt": txt, "key": key, "gates": gates, "pws": pws}))
-' 2>/dev/null)" || exit 0
-[ -n "$parsed" ] || exit 0
-get() { printf '%s' "$parsed" | python3 -c "import sys,json; d=json.load(sys.stdin); v=d.get('$1'); print(' '.join(v) if isinstance(v,list) else (v or ''))"; }
-txt="$(get txt)"; key="$(get key)"; gates="$(get gates)"; pws="$(get pws)"
+# One parse, read once here where a failure can refuse: six lines (tool name, state key, gate values, passwords,
+# the text, an end line). A text python cannot print (a lone surrogate) refuses; it used to read as empty and skip
+# checks 2 and 3.
+parsed="$(printf '%s' "$input" | hook_py "outbound gate" 10 "$_ogr_lib" parse)" || exit 2
+mapfile -t _pf <<<"$parsed"
+if [ "${#_pf[@]}" != 6 ] || [ "${_pf[5]}" != "end of fields" ]; then
+  echo "BLOCKED (outbound gate): the parse gave ${#_pf[@]} lines, not the six fields; refused (fail closed)." >&2; exit 2
+fi
+tool="${_pf[0]}"; key="${_pf[1]}"; gates="${_pf[2]}"; pws="${_pf[3]}"; txt="${_pf[4]}"
 
 block() { printf '%s\n' "$1" >&2; printf '%s\n' "$1"; exit 2; }
 
@@ -79,7 +73,6 @@ block() { printf '%s\n' "$1" >&2; printf '%s\n' "$1"; exit 2; }
 # for chats); a channel id (@thread.tacv2) needs the teams_channel_* tools with
 # team_id; a chat id (@thread.v2, @unq.gbl.spaces) needs teams_chat_send. A wrong
 # tool cost a ten-minute delay (10:06 on 2026-09-11), so it is refused up front.
-tool="$(get name)"
 case "$tool" in
   *teams_chat_reply)
     block "TOOL (gate): teams_chat_reply does not work on chats (Graph has no reply-to-message API for chats; measured 404 on 2026-09-11). Use teams_chat_send for a group chat, or teams_channel_reply (message_id = the thread root) for a channel." ;;
@@ -96,23 +89,8 @@ esac
 # else config/ (the engine default).
 allow="${OUTBOUND_ALLOWLIST:-}"
 [ -n "$allow" ] || { [ -r "$_repo/${DEPLOY_DIR:-local}/outbound-allowlist.txt" ] && allow="$_repo/${DEPLOY_DIR:-local}/outbound-allowlist.txt" || allow="$_repo/config/outbound-allowlist.txt"; }
-targets="$(printf '%s' "$input" | python3 -c '
-import sys, json, re
-d = json.load(sys.stdin); t = d.get("tool_input", {}) or {}
-out = []
-for k in ("chat_id", "channel_id"):
-    v = t.get(k)
-    if v: out.append(str(v))
-for k in ("to", "cc", "bcc", "recipients"):
-    v = t.get(k)
-    if isinstance(v, str): v = re.split(r"[;,\s]+", v)
-    for a in (v or []):
-        if isinstance(a, dict): a = a.get("address") or a.get("email") or ""
-        a = str(a).strip()
-        m = re.search(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}", a)
-        if m: out.append(m.group(0).lower())
-print("\n".join(out))
-' 2>/dev/null)"
+# A recipient the lib cannot read as an address is refused there (RULE 10), never dropped from the list.
+targets="$(printf '%s' "$input" | hook_py "outbound gate" 10 "$_ogr_lib" targets)" || exit 2
 if [ -n "$targets" ]; then
   [ -r "$allow" ] || block "RULE 10 (gate): the recipient allow-list $allow is missing; nothing can be sent until it exists (one id or *@domain per line; creating it is an operator decision)."
   while IFS= read -r tgt; do
@@ -120,7 +98,7 @@ if [ -n "$targets" ]; then
     ok=0
     while IFS= read -r line; do
       pat="${line%%#*}"; pat="${pat//[[:space:]]/}"; [ -n "$pat" ] || continue
-      # A mail target is lowercased above; compare a mail entry the same way. Chat and
+      # A mail target is lowercased by the lib; compare a mail entry the same way. Chat and
       # channel ids (they contain ':') stay exact.
       case "$tgt" in *:*) ;; *) pat="${pat,,}" ;; esac
       case "$pat" in
@@ -137,25 +115,7 @@ fi
 
 # --- 1. credential freshness ----------------------------------------------------
 if [ -n "$gates$pws" ]; then
-  verdict="$(GATES="$gates" PWS="$pws" LOGINS="$logins" MAX_AGE="$max_age" python3 -c '
-import os, json, time, calendar
-gates = os.environ["GATES"].split(); pws = os.environ["PWS"].split()
-try:
-    d = json.load(open(os.environ["LOGINS"]))
-except Exception:
-    d = {}
-now = time.time(); ok_g = set(); ok_p = set()
-for env, rec in d.items():
-    try:
-        # verified_at is UTC ("...Z"): timegm, not mktime (the box runs in Europe/Zurich)
-        ts = calendar.timegm(time.strptime(rec.get("verified_at", ""), "%Y-%m-%dT%H:%M:%SZ"))
-    except Exception:
-        continue
-    if now - ts <= float(os.environ["MAX_AGE"]):
-        ok_g.add(rec.get("gate", "")); ok_p.add(rec.get("password", ""))
-bad = [g for g in gates if g not in ok_g] + [p for p in pws if p not in ok_p]
-print(" ".join(bad))
-')"
+  verdict="$(GATES="$gates" PWS="$pws" LOGINS="$logins" MAX_AGE="$max_age" hook_py "outbound gate" 10 "$_ogr_lib" credentials </dev/null)" || exit 2
   if [ -n "$verdict" ]; then
     block "RULE 13 (gate): this message quotes a credential that was not measured in the last $((max_age / 60)) minutes: $verdict. Run bin/checks/env-login-probe.sh <dev|preprod> now and quote ONLY what it prints (it records what it verified in health/env-logins.json). A document is a candidate list, not the answer."
   fi
@@ -177,7 +137,7 @@ fi
 # bin/hooks/record-outbound-send.sh, never here: on 2026-09-11 10:06 a reply attempted
 # with the wrong tool (teams_chat_reply on a channel, 404) was counted as a send, the
 # real reply was blocked twice, and the requester waited nine minutes for the acknowledgement.
-case "$(get name)" in
+case "$tool" in
   *teams_chat_send|*teams_chat_reply|*teams_channel_send|*teams_channel_reply)
     if [ -n "$key" ]; then
       f="$state_dir/outbound-last-send.$key"; now=$(date +%s)

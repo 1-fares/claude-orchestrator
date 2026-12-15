@@ -7,7 +7,7 @@
 # nothing complained: 32 lines piled up for almost two hours. Only the harness sees the turn end, so the
 # check lives here.
 #
-# Verdicts (stdout JSON is read by Claude Code; exit is always 0):
+# Verdicts (stdout JSON is read by Claude Code; exit 0, or 2 with the reason on stderr when that JSON cannot be made):
 #   listener alive, reader=none  -> block: arm the reader (a role whose bus follower died, `status` says
 #                                   follower=dead: the same, with why; Claude Code does not restart a dead monitor)
 #   listener dead (status rc 2)  -> block: start the listener, then arm the reader
@@ -114,7 +114,10 @@ if [ "$via" = window ] && [ "$rc" = 0 ]; then
 fi
 q="$(printf '%q' "$here/bin/bus-inbox.py")"
 arm="python3 $q wait $role 7200"
-block() { python3 -c 'import json,sys; print(json.dumps({"decision": "block", "reason": sys.argv[1]}))' "$1"; }
+# The block JSON is checked before it is printed: a python that fails or prints anything else must not turn the block
+# into an allow (no JSON and exit 0 let the turn end). Exit 2 with the reason on stderr also blocks a Stop.
+block() { local j; j="$(python3 -c 'import json,sys; print(json.dumps({"decision": "block", "reason": sys.argv[1]}))' "$1" 2>/dev/null)"
+  case "$j" in '{"decision": "block", "reason": '*'}') printf '%s\n' "$j" ;; *) printf '%s\n' "$1" >&2; exit 2 ;; esac; }
 case "$rc" in
   0)
     case "$out" in

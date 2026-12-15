@@ -1,5 +1,6 @@
 """PreToolUse(Bash) no-wildcard-rm guard; called by bin/hooks/gate-rm-glob-var.sh (stdin = hook payload).
-Exit 2 blocks (reason on stderr); exit 0 allows. A seatbelt against accidental cleanup, not a sandbox (gaps: docs/ENFORCEMENT.md)."""
+Exit 2 blocks (reason on stderr); exit 0 allows; exit 3 = the check could not run (why on stderr), which the hook
+allows and logs. A seatbelt against accidental cleanup, not a sandbox (gaps: docs/ENFORCEMENT.md)."""
 import json, re, shlex, sys
 
 RULING = ("BLOCKED (no-wildcard-rm ruling, operator 2026-10-17): {what}. A wildcard or variable in a removal path "
@@ -37,8 +38,9 @@ try:
     cmd = (d.get("tool_input") or {}).get("command") or ""
     if d.get("tool_name") != "Bash" or not isinstance(cmd, str):
         sys.exit(0)
-except Exception:
-    sys.exit(0)
+except Exception as e:
+    print(f"{type(e).__name__}: {e}", file=sys.stderr)
+    sys.exit(3)
 hits = []
 
 def strip_comments(text):
@@ -221,8 +223,9 @@ try:
         text = "\n".join(body)
         if INTERP_DEL.search(text) and INTERP_DYN.search(text):
             hits.append("interpreter code (heredoc, here-string or pipe) deleting a globbed or listed path")
-except Exception:
-    sys.exit(0)
+except Exception as e:
+    print(f"{type(e).__name__}: {e}", file=sys.stderr)
+    sys.exit(3)
 if hits:
     print(RULING.format(what=hits[0]), file=sys.stderr)
     sys.exit(2)

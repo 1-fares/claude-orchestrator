@@ -13,27 +13,12 @@
 . "$(dirname "$0")/hooks-common.sh"
 input="$(cat)"
 export TD="$_td"
-printf '%s' "$input" | python3 -c '
-import sys, json, re, os
-d = json.load(sys.stdin)
-name = d.get("tool_name", "")
-# Any connector name, as the gate matches the tool by its suffix (mcp__<connector>__teams_*).
-if not re.match(r"mcp__.+__teams_[a-z_]+_(send|reply)$", name):
-    sys.exit(0)
-t = d.get("tool_input", {}) or {}
-key = t.get("chat_id") or t.get("channel_id") or ""
-key = re.sub(r"[^A-Za-z0-9]", "_", str(key))[:80]
-if not key:
-    sys.exit(0)
-resp = d.get("tool_response")
-text = resp if isinstance(resp, str) else json.dumps(resp)
-ok = ("message_id" in text or "\"status\": \"sent\"" in text or "\"status\":\"sent\"" in text) and "\"error\"" not in text
-if not ok:
-    sys.exit(0)
-state_dir = os.path.join(os.environ["TD"], "health")
-os.makedirs(state_dir, exist_ok=True)
-import time
-with open(os.path.join(state_dir, "outbound-last-send." + key), "w") as fh:
-    fh.write(str(int(time.time())))
-' 2>/dev/null
+# The logic is bin/lib/record_outbound_send.py, through hook_py_failopen: a crash or a timeout cannot refuse a send
+# that already happened, so it writes one line to health/gate-failopen-skips.log instead of vanishing.
+if . "$(dirname "$0")/../lib/hook-py.sh" 2>/dev/null; then
+  printf '%s' "$input" | hook_py_failopen "send recorder" "3 (send record)" 8 "$(dirname "$0")/../lib/record_outbound_send.py" >/dev/null
+elif [ -n "$TD" ] && mkdir -p "$TD/health" 2>/dev/null; then
+  printf '%s send recorder: check 3 (send record) not applied (fail open): bin/lib/hook-py.sh is missing\n' \
+    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$TD/health/gate-failopen-skips.log" 2>/dev/null
+fi
 exit 0

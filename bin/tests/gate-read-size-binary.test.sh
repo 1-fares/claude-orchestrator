@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # gate-read-size.sh (rule 7) counted newlines in a PNG and refused it as "278 lines".
-# Images, PDFs and any file `file` calls binary pass; a text file over 200 lines is still refused. Hermetic: temp dir.
+# Images, PDFs and any file `file` calls binary pass; a text file over 200 lines is still refused. A hook whose python
+# cannot read its input refuses. Hermetic: temp dir.
 set -uo pipefail
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 GATE="$repo/bin/hooks/gate-read-size.sh"
@@ -25,5 +26,20 @@ run "$TD/short.md"; [ "$rc" = 0 ] && ok "150-line .md passes" || bad "short .md 
 # The path is read last, so a space in it does not split it (it was cut at the space and the file not found).
 cp "$TD/long.md" "$TD/with space.md"
 run "$TD/with space.md"; [ "$rc" = 2 ] && ok "300-line file with a space in its path refused" || bad "path with a space not judged (rc $rc)"
+
+# fakepy <dir> <rc> <glob>: a python3 that exits <rc> with no output when its arguments match <glob>, else the real one
+fakepy() { mkdir -p "$1"; printf '#!/usr/bin/env bash\ncase "$*" in %s) exit %s ;; esac\nexec %q "$@"\n' "$3" "$2" "$(command -v python3)" > "$1/python3"; chmod +x "$1/python3"; }
+echo "a field read that fails refuses, it never allows (bin/lib/hook-py.sh)"
+fakepy "$TD/crash" 1 '*'; fakepy "$TD/silent" 0 '*'
+in="$(python3 -c 'import json,sys; print(json.dumps({"tool_name":"Read","tool_input":{"file_path":sys.argv[1]},"cwd":sys.argv[2]}))' "$TD/long.md" "$TD")"
+printf '%s' "$in" | PATH="$TD/crash:$PATH" bash "$GATE" 2>"$TD/err"; rc=$?
+[ "$rc" = 2 ] && grep -q "BLOCKED (read-size gate)" "$TD/err" && ok "python crashes (exit 1): refused, the gate named" || bad "python crash: rc $rc $(cat "$TD/err")"
+printf '%s' "$in" | PATH="$TD/silent:$PATH" bash "$GATE" 2>"$TD/err"; rc=$?
+[ "$rc" = 2 ] && grep -q "BLOCKED (read-size gate)" "$TD/err" && ok "python prints nothing: refused, the gate named" || bad "silent python: rc $rc $(cat "$TD/err")"
+printf '%s' "$in" | bash "$GATE" 2>"$TD/err"; rc=$?; [ "$rc" = 2 ] && grep -q "RULES IN FORCE 7" "$TD/err" && ok "restored: the 300-line read is refused by the rule" || bad "restored: rc $rc"
+for j in '[]' 'null' '{"cwd":"x","tool_input":null}'; do printf '%s' "$j" | bash "$GATE" 2>"$TD/err"; rc=$?
+  [ "$rc" = 0 ] && ok "input $j: allowed, as before (not the engine tree)" || bad "input $j: rc $rc $(cat "$TD/err")"; done
+printf 'not json' | bash "$GATE" 2>"$TD/err"; rc=$?; [ "$rc" = 2 ] && ok "input that is not JSON: refused" || bad "not json: rc $rc"
+printf '{"cwd":"%s","tool_input":{"file_path":"/x/\\ud800"}}' "$TD" | bash "$GATE" 2>"$TD/err"; rc=$?; [ "$rc" = 2 ] && ok "a lone surrogate in the path: refused" || bad "lone surrogate: rc $rc"
 
 [ "$fail" = 0 ] && echo "gate-read-size-binary: PASS" || { echo "gate-read-size-binary: FAIL"; exit 1; }

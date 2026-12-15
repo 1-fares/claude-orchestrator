@@ -3,7 +3,7 @@
 #   Gate: a worker's progress line to the orchestrator (status, started, ack, release, grant) is refused, in the forms
 #   a model writes a send in; `status: <role> ready`, BORN-CORRUPT, done:, question:, blocked:, answer:, other
 #   recipients, file pointers and run-time texts pass; the orchestrator itself and a session with no role are not
-#   gated by that rule; malformed input fails open. The orchestrator's raw "dispatch" line is refused (bin/dispatch.sh is
+#   gated by that rule; malformed input, a missing lib and a timeout fail open, logged. The orchestrator's raw "dispatch" line is refused (bin/dispatch.sh is
 #   the path).
 #   status-line.sh: writes "<UTC> <role> <text>" to $TEAM_DIR/status/<role>.log, names the role from TEAM_ROLE or an
 #   ancestor in $TEAM_DIR/active, refuses without one, flattens newlines, rotates past the cap; --latest and --tail read.
@@ -63,6 +63,16 @@ passes orchestrator "$S --to implementer1 --text 'status: anyone?'" "the orchest
 passes "" "$S --to orchestrator --text 'status: x'" "no team role"
 r="$(printf '{not json' | TEAM_ROLE=implementer1 bash "$G" 2>/dev/null; echo "rc=$?")"; [ "$r" = rc=0 ] && ok "malformed input fails open" || bad "malformed input" "$r"
 gate implementer1 "$S --to orchestrator --text 'status: unbalanced"; [ $? = 0 ] && ok "unbalanced quotes fail open" || bad "unbalanced quotes"
+SK="$TEAM_DIR/health/gate-failopen-skips.log"
+[ ! -e "$SK" ] && ok "nothing in the fail-open log so far" || bad "fail-open log" "$(cat "$SK")"
+r="$(printf '{not json, send.py' | TEAM_ROLE=implementer1 bash "$G" 2>/dev/null; echo "rc=$?")"
+[ "$r" = rc=0 ] && grep -q 'bus send gate: check progress and dispatch lines not applied (fail open): exit 3: JSONDecodeError' "$SK" 2>/dev/null &&
+  ok "input the check cannot read: allowed, one line in the fail-open log" || bad "unreadable input" "$r $(cat "$SK" 2>&1)"
+C=/tmp/gate-bus-send-test/c/bin; mkdir -p "$C/hooks" "$C/lib"; cp "$G" "$C/hooks/"; cp "$repo/bin/lib/hook-py.sh" "$C/lib/"
+copy() { printf '{"tool_name":"Bash","tool_input":{"command":"send.py"}}' | TEAM_ROLE=implementer1 GATE_PY_TIMEOUT=1 bash "$C/hooks/gate-bus-send.sh" >/dev/null 2>&1; }
+copy; [ $? = 0 ] && grep -q 'gate_bus_send.py is missing' "$SK" && ok "no lib: allowed and logged" || bad "no lib" "$(tail -1 "$SK")"
+printf 'import time\ntime.sleep(30)\n' > "$C/lib/gate_bus_send.py"
+copy; [ $? = 0 ] && grep -q 'timed out after 1 s' "$SK" && ok "a check past its ceiling: allowed and logged" || bad "timeout" "$(tail -1 "$SK")"
 
 echo "2b. the orchestrator dispatches only through bin/dispatch.sh"
 refused orchestrator "$S --to implementer1 --text 'dispatch U7: brief /x/U7.md'" "a raw dispatch line"

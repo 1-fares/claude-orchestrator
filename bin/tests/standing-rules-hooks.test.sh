@@ -77,4 +77,21 @@ printf '{"hook_event_name":"PreToolUse","tool_name":"Agent","tool_input":{"model
 : > "$LOG"
 bash "$FABLE" < "$S/noclass.json" >/dev/null 2>&1; [ $? = 2 ] && ok "a Fable prompt without CLASS-<N> is refused" || bad "unclassed prompt allowed"
 
+echo "4. the call log's field read refuses when its python fails (bin/lib/hook-py.sh)"
+# fakepy <dir> <rc>: a python3 that exits <rc> with no output
+fakepy() { mkdir -p "$1"; printf '#!/usr/bin/env bash\nexit %s\n' "$2" > "$1/python3"; chmod +x "$1/python3"; }
+fakepy "$S/crash" 1; fakepy "$S/silent" 0
+for k in crash silent; do
+  out="$(PATH="$S/$k:$PATH" fable PreToolUse)"; rc=$?
+  [ "$rc" = 2 ] && [[ "$out" == *"BLOCKED (Fable call log)"* ]] && ok "python $k: the call is refused, the hook named" || bad "python $k allowed the call (rc=$rc): $out"
+done
+out="$(fable PreToolUse)"; rc=$?
+[ "$rc" = 0 ] && ok "restored: the classed call is allowed" || bad "restored (rc=$rc): $out"
+for j in '{"hook_event_name":"PreToolUse","tool_input":null}' '[]' 'null' '{"hook_event_name":"PreToolUse","tool_input":{"model":"sonnet","prompt":"x"}}'; do
+  out="$(printf '%s' "$j" | bash "$FABLE" 2>&1)"; rc=$?
+  [ "$rc" = 0 ] && ok "allowed, as before: $j" || bad "refused (rc=$rc): $j: $out"
+done
+out="$(printf 'not json' | bash "$FABLE" 2>&1)"; rc=$?
+[ "$rc" = 2 ] && ok "input that is not JSON: refused" || bad "not-JSON input (rc=$rc): $out"
+
 [ "$fail" = 0 ] && echo "standing-rules-hooks.test: PASS" || { echo "standing-rules-hooks.test: FAIL"; exit 1; }
