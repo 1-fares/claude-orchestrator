@@ -620,9 +620,9 @@ def notes_default(settings):
 
 def main(argv):
     settings = conf.load(REPO)
-    bad = conf.relative_path(settings)
+    bad = conf.problem(settings)
     if bad:
-        print(f"tmp-scratch-mover: {bad} is not an absolute path ({settings['_file']} or the environment)", file=sys.stderr)
+        print(f"tmp-scratch-mover: {bad}; refused, nothing done", file=sys.stderr)
         return 2
     home_claude = os.path.join(os.path.expanduser("~"), ".claude")
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0], allow_abbrev=False)
@@ -637,9 +637,9 @@ def main(argv):
                     help="a directory whose *.md files may name an s/<id>, which is then never moved (repeatable; "
                          "default TMP_MOVER_NOTES, else the clone's tasks/, $TEAM_DIR and $TEAM_DIR/handoff; an "
                          "unreadable one: no s/<id> moves)")
-    ap.add_argument("--min-age-h", type=float, default=float(conf.number(settings, "TMP_MOVER_MIN_AGE_H", 1, 8760)))
+    ap.add_argument("--min-age-h", type=float, default=float(conf.number(settings, "TMP_MOVER_MIN_AGE_H")))
     ap.add_argument("--max-archive-pct", type=float,
-                    default=float(conf.number(settings, "TMP_MOVER_MAX_ARCHIVE_PCT", 1, 100, float)),
+                    default=conf.number(settings, "TMP_MOVER_MAX_ARCHIVE_PCT"),
                     help="skip a move that would take the archive filesystem to this df used%%")
     ap.add_argument("--uid", type=int, default=os.getuid(), help=argparse.SUPPRESS)
     a = ap.parse_args(argv)
@@ -650,8 +650,11 @@ def main(argv):
         a.root = prod_root
     # A test fixture cannot set ctime back, so a test root (and only a test root) may use an age in seconds.
     test_root = os.environ.get("TSM_TEST_ROOT") == "1" and a.root != prod_root
-    if a.min_age_h < 1 and not (test_root and a.min_age_h > 0):
+    if not a.min_age_h >= 1 and not (test_root and a.min_age_h > 0):   # "not >=": nan compares false and is refused
         print("tmp-scratch-mover: --min-age-h below 1 refused", file=sys.stderr)
+        return 2
+    if not 0 <= a.max_archive_pct <= 100:
+        print("tmp-scratch-mover: --max-archive-pct is not a percentage", file=sys.stderr)
         return 2
 
     # The configured root is the only production target; any other root is a test fixture and must say so.

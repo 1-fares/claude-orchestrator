@@ -107,7 +107,6 @@ TMP_ARCHIVE_DIR=$W/conf-archive
 TMP_MOVER_PROJECTS_DIR=$P0
 TMP_MOVER_SESSIONS_DIR=$S
 TMP_MOVER_MIN_AGE_H=100
-NOT_A_SETTING=1
 CONF
 out="$(TMP_SCRATCH_CONF="$W/site.conf" python3 -I "$M" 2>&1)"; rc=$?
 [ "$rc" = 0 ] && grep -q "start dry-run root=$R0 archive=$W/conf-archive/$day min-age=100h" <<<"$out" && grep -q "SKIP '$D0': transcript 72.0h old" <<<"$out" \
@@ -116,10 +115,19 @@ out="$(TMP_SCRATCH_CONF="$W/site.conf" TMP_MOVER_MIN_AGE_H=08 TMP_MOVER_MAX_ARCH
 sys.exit(m.main([]))' 2>&1)"
 grep -q "min-age=8h" <<<"$out" && grep -q "SKIP '$D0': the archive filesystem would reach 50.0% (limit 49.5%" <<<"$out" \
   && ok "an environment variable overrides the file (08 is 8)" || no "env over file" "$(head -2 <<<"$out")"
-out="$(TMP_SCRATCH_CONF="$W/site.conf" TMP_MOVER_MIN_AGE_H=0 python3 -I "$M" 2>&1)"
-grep -q "min-age=24h" <<<"$out" && ok "an age out of range is the default (24 h), not 0" || no "age range" "$(head -1 <<<"$out")"
-out="$(TMP_SCRATCH_CONF="$W/site.conf" TMP_ARCHIVE_DIR=rel/archive python3 -I "$M" 2>&1)"; rc=$?
-[ "$rc" = 2 ] && grep -q 'TMP_ARCHIVE_DIR=rel/archive is not an absolute path' <<<"$out" && ok "a relative path setting is refused (rc 2)" || no "relative path" "rc=$rc $out"
+# refused <what> <message> [NAME=value...] -- [option...]: the run ends with rc 2, says why and starts nothing.
+refused() { local what="$1" want="$2" e=(); shift 2; while [ "$1" != -- ]; do e+=("$1"); shift; done; shift
+  out="$(env TMP_SCRATCH_CONF="$W/site.conf" ${e[@]+"${e[@]}"} python3 -I "$M" "$@" 2>&1)"; rc=$?
+  if [ "$rc" = 2 ] && grep -qF -- "$want" <<<"$out" && ! grep -q ' start ' <<<"$out"; then ok "refused, rc 2: $what"; else no "refused: $what" "rc=$rc $out"; fi; }
+for v in 0 24h 8761 -1 1e2; do refused "TMP_MOVER_MIN_AGE_H=$v" "TMP_MOVER_MIN_AGE_H=$v is not a whole number from 1 to 8760" TMP_MOVER_MIN_AGE_H="$v" --; done
+refused "an unusable setting of the other script" 'ASIDE_RETENTION_DAYS=30 days is not a whole number' ASIDE_RETENTION_DAYS="30 days" --
+refused "a relative path setting" 'TMP_ARCHIVE_DIR=rel/archive is not an absolute path' TMP_ARCHIVE_DIR=rel/archive --
+refused "a config file that is missing" "$W/no-such.conf cannot be read" TMP_SCRATCH_CONF="$W/no-such.conf" --
+for l in 'TMP_MOVER_MIN_AGE=100' 'TMP_MOVER_MIN_AGE_H = 100' 'export TMP_MOVER_MIN_AGE_H=100'; do
+  printf '# a comment\n\n%s\n' "$l" > "$W/bad.conf"; refused "the line '$l'" "bad.conf line 3 is not a setting: $l" TMP_SCRATCH_CONF="$W/bad.conf" --
+done
+refused "--min-age-h nan (every age compares as old enough)" '--min-age-h below 1 refused' -- --min-age-h nan
+refused "--max-archive-pct nan (no limit)" 'is not a percentage' -- --max-archive-pct nan
 mkdir -p "$W/clone/local" "$W/clone/site" "$W/clone/config"
 d="$(load 'c, r = m.conf, sys.argv[2]
 open(r + "/config/tmp-scratch.conf", "w").write("TMP_MOVER_MIN_AGE_H=3\n")

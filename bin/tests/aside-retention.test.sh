@@ -151,8 +151,14 @@ l="$(grep '^TO=deployment ' "$buslog")"; f="$(grep -o 'the list is in [^ ]*\.txt
 
 echo "== 5. the settings and the refused roots"
 mkdir -p "$A/2026-12-28/implementer/three-days" "$A/2026-12-30/implementer/one-day"
-ASIDE_RETENTION_DAYS=0 ASIDE_RETENTION_GRACE_H='²' run 2026-12-31T12:00:00
-[ "$rc" = 0 ] && ! grep -qE 'three-days|one-day' "$R" && grep -q 'older than 7 days' "$R" && grep -q 'asked 24h+ ago' "$R" && ok "a value out of range or not a number is the default (7 days, 24 h)" || no "bad settings" "rc=$rc $(head -20 "$R")"
+cp "$R" "$W/b/report-before"
+bad_setting() { env "$1=$2" AR_TEST_SEAMS=1 AR_NOW=2026-12-31T12:00:00 AR_BUS_SEND="$W/fakebus.py" python3 -I "$P" --team-dir "$T" --archive "$A" --aside "$S" --ask --delete 2>&1; }
+for v in ASIDE_RETENTION_DAYS=5000 ASIDE_RETENTION_DAYS=90d ASIDE_RETENTION_DAYS=0 "ASIDE_RETENTION_DAYS=30 days" ASIDE_RETENTION_GRACE_H=² TMP_MOVER_MIN_AGE_H=x; do
+  out="$(bad_setting "${v%%=*}" "${v#*=}")"; rc=$?
+  [ "$rc" = 2 ] && grep -qF "$v is not a whole number" <<<"$out" && cmp -s "$R" "$W/b/report-before" && ok "$v: refused and named, never taken as the default" || no "$v" "rc=$rc $out"
+done
+out="$(TMP_SCRATCH_CONF="$W/no-such.conf" python3 -I "$P" --team-dir "$T" 2>&1)"; rc=$?
+[ "$rc" = 2 ] && grep -qF "$W/no-such.conf cannot be read" <<<"$out" && ok "TMP_SCRATCH_CONF naming a missing file: refused" || no "missing conf" "rc=$rc $out"
 ASIDE_RETENTION_DAYS=2 run 2026-12-31T12:00:00
 grep -q three-days "$R" && ! grep -q one-day "$R" && ok "ASIDE_RETENTION_DAYS=2 lists a 3-day-old dir, not a 1-day-old one" || no "days" "$(cat "$R")"
 printf 'TMP_ARCHIVE_DIR=%s\nTMP_ASIDE_DIR=%s\nASIDE_RETENTION_DAYS=2\n' "$A" "$S" > "$W/site.conf"

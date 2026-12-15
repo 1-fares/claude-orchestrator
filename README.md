@@ -1071,7 +1071,9 @@ that it finds the run dir and the bus:
 
 Paths and ages are set in
 [`config/tmp-scratch.conf`](./config/tmp-scratch.conf) (or the deployment's copy
-in `$DEPLOY_DIR`, or environment variables of the same names):
+in `$DEPLOY_DIR`, or environment variables of the same names). With a value or a
+line that cannot be used both scripts refuse to run and name it; a default never
+stands in for a bad value:
 
 | Setting | Default | Meaning |
 |---|---|---|

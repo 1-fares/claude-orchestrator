@@ -59,7 +59,7 @@ action to <run dir>/reports/aside-retention.log. Paths with a control character 
 
 Settings (config/tmp-scratch.conf, or the environment): ASIDE_RETENTION_DAYS (1 to 3650, default 7),
 ASIDE_RETENTION_GRACE_H (1 to 87600, default 24), ASIDE_RETENTION_ASK_MAX_CHARS (200 to 100000, default 3000);
-a value out of range or not a number is the default. Test seams, honoured only with AR_TEST_SEAMS=1: AR_NOW (the
+with a bad value of any setting the run is refused (rc 2). Test seams, honoured only with AR_TEST_SEAMS=1: AR_NOW (the
 time), AR_NO_BTIME=1 (no creation time); AR_BUS_SEND names the sender (default bin/bus-send.py).
 
 Usage: aside-retention.py [--ask] [--delete] [--team-dir DIR] [--archive DIR] [--aside DIR]
@@ -94,9 +94,9 @@ def _load_conf_module():
 
 conf = _load_conf_module()
 SETTINGS = conf.load(REPO)
-DAYS = conf.number(SETTINGS, "ASIDE_RETENTION_DAYS", 1, 3650)
-GRACE_H = conf.number(SETTINGS, "ASIDE_RETENTION_GRACE_H", 1, 87600)
-BUS_TEXT_MAX = conf.number(SETTINGS, "ASIDE_RETENTION_ASK_MAX_CHARS", 200, 100000)
+DAYS = conf.number(SETTINGS, "ASIDE_RETENTION_DAYS")   # None when the value is bad: main() then refuses to run
+GRACE_H = conf.number(SETTINGS, "ASIDE_RETENTION_GRACE_H")
+BUS_TEXT_MAX = conf.number(SETTINGS, "ASIDE_RETENTION_ASK_MAX_CHARS")
 DATE_DIR = re.compile(r"^(\d{4}-\d{2}-\d{2})$")
 _ROLE_NAME = re.compile(r"^[a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?$")
 
@@ -445,10 +445,9 @@ def main(argv):
     if a.cmd is None and a.path:
         print("aside-retention: unexpected argument %r" % a.path, file=sys.stderr)
         return 2
-    relative = conf.relative_path(SETTINGS)
-    if relative:
-        print("aside-retention: %s is not an absolute path (%s or the environment)" % (relative, SETTINGS["_file"]),
-              file=sys.stderr)
+    bad_setting = conf.problem(SETTINGS)
+    if bad_setting:
+        print("aside-retention: %s; refused, nothing done" % bad_setting, file=sys.stderr)
         return 2
     archive = os.path.abspath(a.archive or SETTINGS["TMP_ARCHIVE_DIR"] or os.path.join(a.team_dir, "tmp-archive"))
     aside = os.path.abspath(a.aside or SETTINGS["TMP_ASIDE_DIR"] or os.path.join(a.team_dir, "tmp-aside"))
