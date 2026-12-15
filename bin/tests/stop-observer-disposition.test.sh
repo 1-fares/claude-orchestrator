@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The orchestrator's Stop hook (bin/hooks/stop-observer-disposition.sh) blocks while the observer's newest pass
 # asks for a decision that observer/dispositions.md does not hold, and is quiet once the line it asked for is
-# written. It gates the orchestrator's session only, never twice in a row, and it fails closed: a check that
+# written. It gates the orchestrator's session only, once per turn, and it fails closed: a check that
 # cannot run blocks too.
 # Fixture: a scratch TEAM_DIR and inbox with stand-in bus listeners (argv shaped `_pump <role> <claude pid>`).
 # No live team dir, no bus, no tmux, no model call.
@@ -92,9 +92,19 @@ reset; hist 3600 "$RETIRE"; line 3600; hist 1800 'VERDICT: team=add models=keep 
 reset; hist 16300 "$RETIRE"; line 16300; hist 1800 "$RETIRE"; expect blocked "the same verdict, decided over 4 h earlier"
 run '{}' OBSERVER_RENUDGE_SEC=20000; quiet && ok "OBSERVER_RENUDGE_SEC sets that window" || no "window: $(said)"
 
-echo "5. never twice in a row, and only the orchestrator's session"
+echo "5. once per turn for its own reason, and only the orchestrator's session"
 reset; hist 1800 "$RETIRE"
-run '{"session_id":"x","stop_hook_active": true}'; quiet && ok "stop_hook_active -> quiet" || no "blocked again: $(said)"
+# stop_hook_active is true after a block by ANY Stop hook; $MK says that this hook blocked in this turn.
+MK="$TEAM_DIR/health/stop-observer-disposition.blocked"
+run '{"session_id":"x","stop_hook_active": true}'; blocked && [ -e "$MK" ] && ok "another hook blocked before: this one still blocks, once" || no "another hook's block counted as its own: $(said)"
+run '{"session_id":"x","stop_hook_active": true}'; quiet && ok "still undecided after its own block -> quiet" || no "blocked again: $(said)"
+run '{"stop_hook_active": false}'; blocked && ok "the next turn blocks again" || no "an old marker allowed a new turn: $(said)"
+line 1800; run '{"stop_hook_active": true}'; quiet && [ ! -e "$MK" ] && ok "decided -> quiet, the marker is gone" || no "decided: $(said), marker $(ls "$TEAM_DIR/health" 2>&1)"
+mkdir -p "$W/t4/observer"; cp "$HIST" "$W/t4/observer/"; : > "$W/t4/health"     # no marker can be written: health/ is a file
+run '{}' TEAM_DIR="$W/t4"; blocked && ok "marker not writable, first turn end -> blocked" || no "no marker: $(said)"
+run '{"stop_hook_active": true}' TEAM_DIR="$W/t4"; quiet && ok "marker not writable, continued turn -> quiet" || no "no marker held the turn: $(said)"
+grep -q 'stop-observer-disposition.blocked cannot be written: allowed (fail open)' "$STOP_OBSERVER_LOG" && ok "logged as a fail-open skip" || no "no fail-open line: $(tail -2 "$STOP_OBSERVER_LOG")"
+: > "$DISP"
 run '{"stop_hook_active":false,"last_assistant_message":"I set \"stop_hook_active\": true there"}'; blocked && ok "the same words inside the message text do not count" || no "message text read as the flag: $(said)"
 run '{}' STOP_OBSERVER_CC_PID="$CC2"; quiet && ok "another role's session -> quiet" || no "gated a worker: $(said)"
 run '{}' STOP_OBSERVER_CC_PID="$$"; quiet && ok "a claude with no listener (claude -p) -> quiet" || no "gated an unrelated claude: $(said)"
