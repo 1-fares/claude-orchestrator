@@ -23,7 +23,7 @@
 # a reconnect whose start fails, or a new role added under a retired role's name, must not inherit it
 # (the old .pid and .log files still let the window fallback name the role, so the dead listener would
 # otherwise be allowed at every turn end).
-# Never blocks twice in a row (stop_hook_active). FAIL OPEN: a status call that hangs past
+# Blocks once per turn, whatever the other Stop hooks did (may_block below). FAIL OPEN: a status call that hangs past
 # STOP_BUS_READER_TIMEOUT (5 s) or errors is logged and allowed; a broken hook must never wedge a role.
 # Race, on purpose: a background wait armed this turn that has ALREADY returned holds no reader lock, so it
 # counts as unarmed. That is exactly the case above.
@@ -95,18 +95,28 @@ fi
 [ -n "$role" ] || exit 0
 case "$role" in *[!A-Za-z0-9-]*) log "role name '$role' not a bus name: allowed"; exit 0 ;; esac
 
-if [ "$(printf '%s' "$input" | python3 -c 'import json,sys
-try: print("1" if json.loads(sys.stdin.read() or "{}").get("stop_hook_active") else "0")
-except Exception: print("0")' 2>/dev/null)" = 1 ]; then
-  log "$role stop_hook_active: allowed (never block twice in a row)"; exit 0
-fi
+# may_block: record a block and return 0, or return 1 when this hook may not block now. stop_hook_active is true after a
+# block by any Stop hook, so it says only that the turn goes on; the marker says that this hook blocked in it. cleared()
+# moves the marker aside at a turn's first end and when the condition is met, so one turn gets one block, and a second
+# only when the condition was met in between and is not any more. When no marker can be written, only a turn's first end
+# is blocked.
+active=0; own="$TEAM_DIR/health/stop-bus-reader.$role.blocked"
+# A key with unescaped quotes is the hook's own field: inside the message text every quote is escaped.
+[[ "$input" =~ \"stop_hook_active\"[[:space:]]*:[[:space:]]*true ]] && active=1
+cleared() { [ ! -e "$own" ] || mv -f -- "$own" "$own.cleared" 2>/dev/null; }
+may_block() {
+  if [ "$active" = 1 ] && [ -e "$own" ]; then log "$role already blocked in this turn: allowed"; return 1; fi
+  if { mkdir -p "$TEAM_DIR/health" && : > "$own"; } 2>/dev/null || [ "$active" = 0 ]; then return 0; fi
+  log "$role $own cannot be written: allowed (fail open)"; return 1
+}
+[ "$active" = 1 ] || cleared
 
 out="$(timeout "$TMO" python3 "$BI" status "$role" 2>&1)"; rc=$?
 mark="$INBOX/$role.disconnected"
 if [ -f "$mark" ]; then
   case "$rc" in
     0) mv -f -- "$mark" "$mark.cleared" 2>/dev/null && log "$role listener alive again: disconnect marker cleared" ;;
-    2) log "$role listener dead after a deliberate disconnect (marker): allowed"; exit 0 ;;
+    2) log "$role listener dead after a deliberate disconnect (marker): allowed"; cleared; exit 0 ;;
   esac
 fi
 if [ "$via" = window ] && [ "$rc" = 0 ]; then
@@ -121,13 +131,13 @@ block() { local j; j="$(python3 -c 'import json,sys; print(json.dumps({"decision
 case "$rc" in
   0)
     case "$out" in
-      *"reader=armed"*) exit 0 ;;
-      *"follower=dead"*) log "$role BLOCK follower dead, reader=none ($out)"
+      *"reader=armed"*) cleared; exit 0 ;;
+      *"follower=dead"*) may_block || exit 0; log "$role BLOCK follower dead, reader=none ($out)"
         block "bus follower (the team-bus plugin monitor) is dead and Claude Code does not restart it in this session: run $arm with run_in_background before ending the turn, and keep re-arming it until the role is restarted"; exit 0 ;;
-      *"reader=none"*) log "$role BLOCK reader=none ($out)"
+      *"reader=none"*) may_block || exit 0; log "$role BLOCK reader=none ($out)"
         block "bus reader is not armed: run $arm with run_in_background before ending the turn"; exit 0 ;;
     esac ;;
-  2) log "$role BLOCK listener dead ($out)"
+  2) may_block || exit 0; log "$role BLOCK listener dead ($out)"
      block "bus listener is DEAD: run python3 $q start $role, then $arm with run_in_background, and record it with $(printf '%q' "$here/bin/status-line.sh") 'listener restarted'"; exit 0 ;;
   124) log "$role status timed out after ${TMO}s: allowed (fail open)"; exit 0 ;;
 esac

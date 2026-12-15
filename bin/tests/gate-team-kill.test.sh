@@ -154,7 +154,7 @@ block "substitution" 'echo "$(bash -c "echo $(tmux kill-server)")"'
 block "cannot read" 'K=kill; $K -9 123'
 block "cannot read" '{,kill} -9 123'
 block "cannot read" '${x:-kill} -9 123'
-block "cannot read" "sudo -s 'kill 123; true'"
+block "that \`bash\` runs" "sudo -s 'kill 123; true'"
 block "cannot parse" "echo \$'it\\'s'; pkill node"
 block "cannot parse" "echo 'open; pkill node"
 block "argument of \`find\`" 'find . -name "*.pid" -exec kill {} +'
@@ -162,6 +162,41 @@ block "argument of \`find\`" "find . -exec sh -c 'kill \$1' _ {} \;"
 block "argument of \`strace\`" 'strace -f pkill node'
 block "argument of \`root\`" 'sudo --user root tmux kill-server'
 block "written to a file" 'echo "pkill node" > /tmp/stop.sh && bash /tmp/stop.sh'
+echo "6b. a variable in text a shell runs later, when the command names a kill"
+block "in text that \`bash\` runs" 'x="pkill -f node"; bash -c "$x"'
+block "in text that \`sh\` runs" $'CMD=\'pkill node\'\nsudo sh -ec "$CMD"'
+block "in text that \`bash\` runs" 'x="pkill node"; bash <<< "$x"'
+block "in text that \`bash\` runs" 'x="pkill node"; sudo -s "$x"'
+block "in text that \`bash\` runs" 'bash -c "`cat stop.txt`"; grep kill f'
+block "in text that \`trap\` runs" 'cleanup="pkill -f node"; trap "$cleanup" EXIT'
+block "in text that \`su\` runs" 'x="tmux kill-server"; su -c "$x"'
+block "in text that \`ssh\` runs" 'x="pkill node"; ssh localhost "$x"'
+block "in text that \`tmux\` runs" 'x="pkill node"; tmux send-keys -t orch-test:0 "$x" Enter'
+block "in text that \`tmux\` runs" 'x="pkill node"; tmux -L mytest list-sessions \; new-window "$x"'
+block "in text that \`tmux\` runs" 'x="pkill node"; tmux -c "$x"'
+allow 'bash -c "echo hi"; grep -n kill bin/stop.sh'
+allow 'bash bin/report.sh "$OUT"; grep -n kill bin/stop.sh'
+allow 'tmux -L "$S" capture-pane -p -t "$PANE" | grep -c kill'
+allow 'tmux -L mytest kill-session -t "$S"'
+echo "6c. shells and programs that run what they read from a pipe or a heredoc"
+for sh in 'bash -euo pipefail' 'bash -o pipefail -x' 'bash --rcfile /dev/null -i' 'bash -' 'bash > /tmp/out' 'bash -es' 'sudo -s' 'sudo -nu root -i' 'sudo --login' 'sudo -s > /tmp/out'; do
+  block "feeds text to \`bash\`" "echo 'pkill node' | $sh"
+done
+block "feeds text to \`ssh\`" "echo 'pkill node' | ssh localhost"
+block "feeds text to \`ssh\`" "echo 'pkill node' | ssh -p 22 -oBatchMode=no user@localhost -v"
+block "feeds text to \`bash\`" "echo 'pkill node' | ssh localhost sudo bash"
+block "feeds text to \`bash\`" "echo 'pkill node' | ssh localhost 'cd /srv && bash -s'"
+block "feeds text to \`at\`" "echo 'pkill node' | at now + 1 minute"
+block "feeds text to \`batch\`" "echo 'pkill node' | batch"
+block "feeds text to \`crontab\`" "(crontab -l; echo '* * * * * pkill node') | crontab -"
+block "feeds text to \`crontab\`" "echo '* * * * * pkill node' | crontab -u user -"
+block "feeds text to \`su\`" "echo 'pkill node' | sudo su - user"
+for sh in 'sudo -s' 'sudo -i -u root' 'ssh localhost' 'at now' 'bash -euo pipefail'; do block "a kill in a " "$sh <<'E'"$'\npkill node\nE'; done
+allow "git commit -m 'stop script: kill by pid' && ssh localhost 'cd /srv && bash deploy.sh'"
+allow "grep kill notes.md | ssh localhost 'cat > /tmp/notes'"
+allow 'crontab -l | grep kill'
+allow 'bash -euo pipefail bin/report.sh; grep kill log'
+allow "bash -o pipefail -c 'ls | wc -l'; grep kill log"
 echo "7. heredocs"
 block "in a heredoc" $'bash <<\'E\'\nkill 123\nE'
 block "in a heredoc" $'cat <<E | sudo bash -s\npkill node\nE'
@@ -178,6 +213,31 @@ block "picks its targets" $'echo "<<E"\npkill node\nE'
 allow $'cat > /tmp/n.md <<\'E\'\nkill -9 -1 stops everything: $(pkill node)\nE\nwc -l /tmp/n.md'
 allow $'git add . && git commit -m "$(cat <<\'E\'\nstop script: kill the worker by pid\n\npkill is gone.\nE\n)" && bash bin/check.sh'
 allow $'python3 - <<\'E\'\nimport os\nos.kill(pid, 15)\nE'
+# A marker after a "#" may be in a comment, where bash starts no heredoc and runs the next lines.
+block "cannot parse" $'# cat <<E\npkill node\nE'
+block "cannot parse" $'ls # see cat <<E\npkill node\nE'
+block "cannot parse" $'echo "`cat <<E\nit\'s\nE\n`"; pkill node; echo "it\'s"'
+block "cannot parse" $'echo "$( # cat <<E\npkill node\nE\n)"'
+allow $'cat > "/tmp/a #1.md" <<E\npkill is gone\nE'
+allow $'cat > /tmp/a#1.md <<E\npkill is gone\nE'
+echo "7b. quotes inside a substitution inside quotes"
+Q='"$(sed '"'s/\"//g'"' a)"'
+block "without -L or -S" "v=$Q; tmux kill-server; w=$Q"
+block "picks its targets" "v=$Q"$'\npkill node\necho '"$Q"
+block "process group" 'echo "n: $(grep -c '"'\"x\"'"' f)"; kill -9 -1; echo "$(awk -F'"'\"'"' "{print}" g)"'
+block "picks its targets" 'a="`sed '"'s/\"//g'"' a`"; pkill node; b="`sed '"'s/\"//g'"' b`"'
+block "picks its targets" $'a="$(ls # it\'s\n)"; pkill node; b="it\'s"'
+block "substitution" 'x="$(echo ")"; pkill node)"'
+block "substitution" 'x="$(echo "$(echo ")")"; pkill node)"'
+block "cannot parse" 'a="${x//'"'\"'"'/}"; pkill node; b="${y//'"'\"'"'/}"'
+block "cannot parse" 'a="$(case $1 in a) echo "it'"'"'s";; esac)"; pkill node; b="it'"'"'s"'
+block "cannot parse" 'echo "$(ls"; pkill node'
+block "cannot parse" $'a=`echo it\'s`; pkill node; b=`echo it\'s`'
+allow "v=$Q; kill $OTHER"
+allow "v=$Q; tmux -L mytest kill-server; w=$Q"
+allow "v=$Q"$'\ngrep -c kill f'
+allow 'echo "$(date +"%F (%T)")"; grep kill "$(ls "a b")"'
+allow 'echo "${x:-none} ${y//\"/} it'"'"'s"; grep kill f'
 echo "8. the words as text"
 allow 'echo "do not kill the server"'
 allow 'echo kill 1; printf "%s\n" "pkill node"'

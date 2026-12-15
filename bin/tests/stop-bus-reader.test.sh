@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # The Stop hook blocks a team role whose bus reader is unarmed or whose listener is
-# dead, and allows everything else (armed reader, non-team session, stop_hook_active, a hanging status call).
+# dead, once per turn whatever another Stop hook did, and allows everything else (armed reader, non-team session, a
+# hanging status call).
 # Fixture: a scratch inbox dir with a FAKE pump and client (argv shaped like the real ones, so the real
 # bus-inbox.py `status` judges them) and a fake tmux on PATH. No live role's inbox, no live tmux, no bus.
 set -u
@@ -83,10 +84,31 @@ run_hook '{}'
 kill "$RD" 2>/dev/null; wait "$RD" 2>/dev/null; sleep 0.3
 run_hook '{}'; blocked && ok "CONTROL: reader released -> blocks again" || no "control did not block"
 
-echo "== 3. stop_hook_active: never block twice =="
-run_hook '{"stop_hook_active":true}'
-[ "$rc" = 0 ] && [ ! -s "$W/out" ] && ok "stop_hook_active=true: allowed" || no "rc=$rc out=$(cat "$W/out")"
-/usr/bin/grep -q 'rolex stop_hook_active: allowed' "$LOGF" && ok "logged" || no "no log line"
+echo "== 3. blocks once for its own reason; another Stop hook's block is not its own =="
+# stop_hook_active is true after a block by ANY Stop hook; $MK says that this hook blocked in this turn.
+MK="$TEAM_DIR/health/stop-bus-reader.rolex.blocked"
+armed() { ( exec 9>"$BUS_INBOX_DIR/rolex.lock.reader"; flock 9; exec sleep 600 ) >/dev/null 2>&1 & RD=$!; pids="$pids $RD"; sleep 0.5; }
+unarmed() { kill "$RD" 2>/dev/null; wait "$RD" 2>/dev/null; sleep 0.3; }
+quiet() { [ "$rc" = 0 ] && [ ! -s "$W/out" ] && [ ! -s "$W/err" ]; }
+said() { printf 'rc=%s out=%s err=%s' "$rc" "$(cat "$W/out")" "$(cat "$W/err")"; }
+armed; run_hook '{"stop_hook_active":false}'
+quiet && [ ! -e "$MK" ] && ok "reader armed at the first turn end: allowed, no marker" || no "armed: $(said), marker $(ls "$TEAM_DIR/health" 2>&1)"
+unarmed; run_hook '{"stop_hook_active":true}'
+blocked && [ -e "$MK" ] && ok "another hook blocked, the reader has returned meanwhile: blocked, marker written" || no "not blocked after another hook's block: $(said)"
+run_hook '{"stop_hook_active":true}'; quiet && ok "still not armed after its own block: allowed" || no "blocked twice: $(said)"
+/usr/bin/grep -q 'rolex already blocked in this turn: allowed' "$LOGF" && ok "logged" || no "no log line"
+run_hook '{"stop_hook_active":false}'; blocked && ok "the next turn blocks again" || no "an old marker allowed a new turn: $(said)"
+armed; run_hook '{"stop_hook_active":true}'
+quiet && [ ! -e "$MK" ] && ok "armed after the block: allowed, the marker is gone" || no "armed after the block: $(said), marker $(ls "$TEAM_DIR/health" 2>&1)"
+unarmed
+run_hook '{"stop_hook_active":false,"last_assistant_message":"I set \"stop_hook_active\": true there"}'
+run_hook '{"stop_hook_active":false,"last_assistant_message":"I set \"stop_hook_active\": true there"}'
+blocked && ok "the same words inside the message text do not count" || no "message text read as the flag: $(said)"
+# No marker can be written: health/ is a file. The first turn end blocks, a continued one never does.
+mkdir -p "$W/nomark"; : > "$W/nomark/health"
+run_hook '{"stop_hook_active":false}' TEAM_DIR="$W/nomark"; blocked && ok "marker not writable, first turn end: blocked" || no "nomark: $(said)"
+run_hook '{"stop_hook_active":true}' TEAM_DIR="$W/nomark"; quiet && ok "marker not writable, continued turn: allowed" || no "nomark held the turn: $(said)"
+/usr/bin/grep -q 'stop-bus-reader.rolex.blocked cannot be written: allowed (fail open)' "$LOGF" && ok "logged as a fail-open skip" || no "no fail-open line: $(tail -2 "$LOGF")"
 
 echo "== 4. status hangs: fail open within the timeout =="
 printf 'import time\ntime.sleep(30)\n' > "$W/fk/hang.py"

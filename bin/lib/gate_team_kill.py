@@ -4,8 +4,8 @@ Prints "allow" and exits 0, or prints the refusal and exits 2. The caller refuse
 The rule: a command that names a kill is refused unless its text shows that it cannot hit the running team. Nothing is
 expanded or predicted. `kill` passes with literal pids outside the team's process tree, and `tmux kill-*` passes with
 -L or -S naming another socket. pkill, killall, fuser -k, a process group, a variable, and a kill inside text that a
-shell runs later (bash -c, eval, trap, a substitution, a heredoc or pipe into a shell) are refused. Limits:
-docs/ENFORCEMENT.md, "The team kill guard".
+shell runs later (bash -c, eval, trap, ssh, a substitution, a heredoc or pipe into a shell) are refused, as is a
+variable in such text. Limits: docs/ENFORCEMENT.md, "The team kill guard".
 """
 import getopt
 import json
@@ -16,10 +16,15 @@ import subprocess
 import sys
 
 OPS = ";&|()\n"
+SHOWN = {0xE000 + ord(c): c for c in OPS + "'\""}  # the private characters of views()
 BY_NAME = {"pkill", "killall", "killall5"}
 SHELLS = {"bash", "rbash", "sh", "dash", "zsh", "ksh", "ash", "fish"}
 # Programs that give an argument to a shell; for ssh the text does not show whether the host is this one.
 LATER = {"trap", "alias", "source", ".", "su", "sg", "runuser", "watch", "flock", "parallel", "script", "ssh"}
+# Programs that run what they read on stdin, unless an argument matches.
+FED = {"at": r"-\w*[lcdrf]", "batch": r"-\w*f", "crontab": r"-\w*[lre]|[^-]", "su": r"-\w*c|--c"}
+# tmux commands that run nothing from their arguments.
+TMUX_READS = re.compile(r"(display(-message)?|capture-?p(ane)?|list-\w+|ls\w?|has(-session)?|show[\w-]*|kill[\w-]*)$")
 # Programs whose arguments are text, or which act inside a container or on a device.
 DATA = {"echo", "printf", "grep", "egrep", "fgrep", "rg", "ag", "git", "gh", "man", "which", "type", "whereis", "ls",
         "cat", "head", "tail", "wc", "sed", "awk", "jq", "test", "[", "[[", "docker", "podman", "kubectl",
@@ -27,6 +32,7 @@ DATA = {"echo", "printf", "grep", "egrep", "fgrep", "rg", "ag", "git", "gh", "ma
 # Wrappers, each with its one-letter options that take the next word as a value.
 WRAP = {"env": "uC", "sudo": "ugpCDhrtTUR", "nohup": "", "setsid": "", "nice": "n", "ionice": "cnpPu", "command": "",
         "exec": "a", "builtin": "", "timeout": "sk", "stdbuf": "ioe", "xargs": "aEIdLnPs", "time": "fo"}
+SHELL_OPTS, SSH_OPTS = "oO", "BbcDEeFIiJLlmOopQRSWw"     # the same for a shell and for ssh
 LEAD = {"if", "then", "elif", "else", "while", "until", "do", "{", "!", "coproc"}
 END = {"}", "fi", "done", "esac"}
 ASSIGN = re.compile(r"\w+(\[[^\]]*\])?\+?=")
@@ -35,6 +41,9 @@ VERB = re.compile(r"kill(-[a-z]+|w|p)\b")   # tmux kill-server, kill-session, ki
 _PREFIXES = "|".join(sorted({n[:i] for n in ("server", "session", "window", "pane") for i in range(1, len(n) + 1)}))
 KILL = re.compile(rf"(?<![\w.])(?<![^:]-)(?:(?:p?kill|killall5?|killw|killp|kill-(?:{_PREFIXES}))(?![\w-]|\.\w)"
                   r"|fuser\b[^;&|\n]*\s(?:-\w*k|--kill))")
+BRACED = re.compile(r"""\$\{(?:[^}"'\\]|\\.)*["']""", re.S)     # a ${...} up to a quote in it
+CASE = re.compile(r"(?:[;&|(\n]|\b(?:do|then|else)\b)\s*case\s")
+COMMENT = re.compile(r"(?<![^\s;&|()])#")
 HEREDOC = re.compile(r"(?<!<)<<(-?)[ \t]*(\\|['\"])?([\w.-]+)['\"]?")
 # In a command that also writes or feeds a kill text: a word that can run that text.
 RUNNER = re.compile(r"(?:^|[\s;&|(/=\"'`])(?:(?:r?ba|da|z|k|a|fi)?sh|eval|source|xargs|su|chmod|crontab|busybox|parallel"
@@ -57,12 +66,13 @@ def names_kill(text):
     return bool(KILL.search(text) or KILL.search(re.sub(r"\\\n|['\"\\]", "", text)))
 
 
-def odd_quotes(s):
-    return s.count('"') % 2 or s.count("'") % 2
+def quoted(before):
+    """True when the end of this part of a line is inside a quoted string, also in its last $(...)."""
+    return all(s.count('"') % 2 or s.count("'") % 2 for s in (before, before[before.rfind("$(") + 1:]))
 
 
 def split_heredocs(text):
-    """(text without the heredoc bodies, [(text before the operator, text after it, quoted, body lines)])."""
+    """(text without the heredoc bodies, [(text before the operator, text after it, end word quoted, body lines)])."""
     rest, docs, pending = [], [], []
     for line in text.split("\n"):
         if pending:
@@ -75,8 +85,10 @@ def split_heredocs(text):
         out, pos = "", 0
         for m in HEREDOC.finditer(line):
             before = line[:m.start()]
-            if odd_quotes(before) and odd_quotes(before[before.rfind("$(") + 1:]):
-                continue     # `<<` inside a quoted string
+            if before.count("`") % 2 or any(not quoted(before[:h.start()]) for h in COMMENT.finditer(before)):
+                raise ValueError("a heredoc in `...` or after a #, which may start a comment")
+            if quoted(before):
+                continue
             pending.append((m.group(3), m.group(1), []))
             docs.append((before, line[m.end():], bool(m.group(2)), pending[-1][2]))
             out, pos = out + line[pos:m.start()] + " ", m.end()
@@ -86,46 +98,50 @@ def split_heredocs(text):
     return "\n".join(rest), docs
 
 
-def views(text):
-    """(text without comments and line continuations, quoted operators replaced by a private character so that shlex
-    does not split there; the same with single-quoted and escaped text blanked, for the substitutions)."""
-    clean, live, q, i = [], [], "", 0
+def views(text, q=""):
+    """(clean, subs). clean: the text for shlex, without comments and line continuations; quoted operators, and quotes
+    inside a "$(...)", are replaced by a private character, so that shlex does not read them. subs: the text of every
+    $(...), <(...), >(...) and `...`, single-quoted and escaped characters blanked. Quotes start anew in each, as in
+    bash. q="<<": the text is a heredoc body, where quotes count only inside a substitution."""
+    clean, live, subs, stack, i = [], [], [], [], 0
+    end, depth, inner, word = "", 0, False, True      # inner: inside a "$(...)"; word: a new word may start here
     while i < len(text):
-        c = text[i]
-        if q != "'" and c == "\\" and i + 1 < len(text):
-            n = text[i + 1]
-            if n != "\n":
-                clean.append(chr(0xE000 + ord(n)) if n in OPS else c + n)
+        c, two, n = text[i], text[i:i + 2], 1
+        if q != "'" and c == "\\" and len(two) == 2:
+            if two[1] != "\n":
+                clean.append(chr(0xE000 + ord(two[1])) if two[1] in OPS else two)
                 live.append(" ")
+                word = False
             i += 2
             continue
-        if c == "#" and not q and (not clean or clean[-1] in list(" \t\n;&|(")):
-            i = text.find("\n", i)
-            if i < 0:
-                break
+        if c == "#" and word and not q:
+            i = text.find("\n", i) % (len(text) + 1)     # no further line: -1 becomes the end
             continue
-        if c == q:
-            q = ""
-        elif not q and c in "'\"":
-            if c == "'" and text[i - 1:i] == "$" and re.match(r"(?:[^'\\]|\\[^'])*\\'", text[i + 1:]):
+        if q == '"' and two == "${" and BRACED.match(text, i):
+            raise ValueError("a quote in a quoted ${...}")
+        if c == end and (c == "`" or not (q or depth)):
+            subs.append("".join(live[stack[-1][-1]:]))
+            if q or (c == ")" and CASE.search(subs[-1])):
+                raise ValueError("an open quote or a case statement in a substitution")
+            q, end, depth, inner, word = *stack.pop()[:4], False
+        elif q != "'" and (c == "`" or two == "$(" or (not q and two in ("<(", ">("))):
+            stack.append((q, end, depth, inner, len(live)))
+            q, end, depth, inner, word = "", "`" if c == "`" else ")", 0, inner or bool(q), True
+            n = 1 if c == "`" else 2
+        elif c == q or (not q and c in "'\""):
+            if c == "'" and text[i - 1:i] == "$" and not q and re.match(r"(?:[^'\\]|\\[^'])*\\'", text[i + 1:]):
                 raise ValueError("an escaped quote in $'...'")
-            q = c
-        clean.append(chr(0xE000 + ord(c)) if q and c in OPS else c)
-        live.append(" " if q == "'" else c)
-        i += 1
-    return "".join(clean), "".join(live)
-
-
-def substitutions(live):
-    """The text inside every $(...), <(...), >(...) and `...`; one without its end runs to the end of the text."""
-    out = live.split("`")[1::2]
-    for m in re.finditer(r"[$<>]\(", live):
-        depth, j = 1, m.end()
-        while j < len(live) and depth:
-            depth += {"(": 1, ")": -1}.get(live[j], 0)
-            j += 1
-        out.append(live[m.end():j])
-    return out
+            q, word = "" if q else c, False
+        elif not q:
+            depth += {"(": 1, ")": -1}.get(c, 0)
+            word = c in " \t" + OPS
+        for c in text[i:i + n]:
+            clean.append(chr(0xE000 + ord(c)) if c in OPS and (q or inner) or c in "'\"" and inner else c)
+            live.append(" " if q == "'" else c)
+        i += n
+    if stack:
+        raise ValueError("a substitution without its end")
+    return "".join(clean), subs
 
 
 def commands(clean):
@@ -142,10 +158,39 @@ def commands(clean):
     yield words
 
 
+def takes_value(opt, letters):
+    """True when the next word is the value of this option: -u root, -nu root, -euo pipefail; not -uroot."""
+    return bool(letters and re.fullmatch(rf"[-+][^{letters}-]*[{letters}]", opt))
+
+
+def options(args, letters):
+    """(the one-letter options in one string, the words after the options)."""
+    flags = ""
+    while args and args[0] != "--" and re.match(r"[-+].", args[0]):
+        opt, args = args[0], args[1:]
+        flags += "" if opt.startswith("--") else opt[1:]
+        if takes_value(opt, letters) or opt in ("--rcfile", "--init-file"):
+            args = args[1:]
+    return flags, args[args[:1] == ["--"]:]
+
+
+def from_stdin(words):
+    """True when the words after a shell's options name no script, so that it runs its stdin."""
+    return not words or words[0] == "-" or bool(re.match(r"/dev/|\d*>", words[0]))
+
+
+def run_later(base, text):
+    """Refuse text that base gives to a shell when it names a kill or holds a variable, which may hold one."""
+    if names_kill(text):
+        raise Refuse(f"a kill in text that `{base}` runs", ALONE)
+    if re.search(r"[$`]", text):
+        raise Refuse(f"a variable or substitution in text that `{base}` runs, beside a kill", ALONE)
+
+
 def unwrap(words):
     """(the words from the command name on, True when xargs adds words to it). An option value that the table does not
     know is read as the command name; a kill after it is then refused as an argument of an unknown program."""
-    xargs = False
+    xargs = shell = False
     while words:
         if words[0] in LEAD or ASSIGN.match(words[0]):
             words = words[1:]
@@ -160,9 +205,12 @@ def unwrap(words):
                 return [], False
             if base == "env" and re.match(r"-\w*S|--s", opt):
                 return ["eval"], False      # env -S splits a string into a command
-            words = words[2:] if len(opt) == 2 and opt[1] in WRAP[base] else words[1:]
+            shell = shell or (base == "sudo" and re.match(rf"-[^{WRAP[base]}-]*[si]|--(shell|login)$", opt))
+            words = words[2:] if takes_value(opt, WRAP[base]) else words[1:]
         if base == "timeout":
             words = words[1:]               # the duration
+        if shell:                           # sudo -s and -i give their words, or stdin, to a shell
+            return ["bash"] + (["-c", " ".join(words)] if not from_stdin(words) else []), xargs
     return words, xargs
 
 
@@ -238,10 +286,14 @@ def check_kill(args, xargs):
 def check_tmux(args, xargs):
     opts, rest = getopt.getopt(args, "2c:CDdf:hlL:NqS:T:uUvV")
     verbs = [a for a in rest if VERB.match(a)]
-    if names_kill(" ".join([v for o, v in opts if o == "-c"] + [a for a in rest if a not in verbs])):
+    text = " ".join([v for o, v in opts if o == "-c"] + [a for a in rest if a not in verbs])
+    if names_kill(text):
         raise Refuse("a kill inside text given to tmux, which a shell would run", ALONE)
     if (rest and not PLAIN.fullmatch(rest[0])) or (xargs and not rest):
         raise Refuse("a tmux command this guard cannot read", "write the tmux command name out")
+    names = rest[:1] + [b for a, b in zip(rest, rest[1:]) if a.translate(SHOWN).endswith(";")]
+    if not names or not all(map(TMUX_READS.match, names)):
+        run_later("tmux", text)
     if not verbs:
         return
     sockets = [(o, v) for o, v in opts if o in ("-L", "-S")]
@@ -276,14 +328,23 @@ def check(words, clean):
         return check_kill(args, xargs)
     if base == "tmux":
         return check_tmux(args, xargs)
-    if base == "eval" or (base in LATER and names_kill(line)):
+    if base == "eval":
         raise Refuse(f"a kill in text that `{base}` runs", ALONE)
+    if base in LATER:
+        run_later(base, line)
+    fed = base in FED and ("-" in args or not any(re.match(FED[base], a) for a in args))
+    if base == "ssh":
+        remote = options(options(args, SSH_OPTS)[1][1:], SSH_OPTS)[1]
+        fed = from_stdin(remote)
+        for w in () if fed else commands(views(" ".join(remote).translate(SHOWN))[0]):
+            check(w, clean)
     if base in SHELLS:
-        script = next((a for a in args if not a.startswith("-")), "/dev/stdin")
-        if names_kill(line) and any(re.fullmatch(r"-\w*c\w*|<<<.*", a, re.S) for a in args):
-            raise Refuse(f"a kill in text that `{base}` runs", ALONE)
-        if xargs or "-s" in args or script.startswith("/dev/"):
-            raise Refuse(f"a kill in a command that also feeds text to `{base}`", ALONE)
+        flags, rest = options(args, SHELL_OPTS)
+        if "c" in flags or any(a.startswith("<<<") for a in args):
+            run_later(base, line if names_kill(line) or "c" not in flags else "".join(rest[:1]))
+        fed = xargs or "s" in flags or ("c" not in flags and from_stdin(rest))
+    if fed:
+        raise Refuse(f"a kill in a command that also feeds text to `{base}`", ALONE)
     if base in ("echo", "printf") and names_kill(line) and any(re.match(r"\d*>", a) for a in args) \
             and RUNNER.search(clean):
         raise Refuse("a kill written to a file in a command that also runs a shell", ALONE)
@@ -297,9 +358,9 @@ def check(words, clean):
 def judge(text):
     """Raise Refuse unless every kill named in the command text is shown harmless."""
     rest, docs = split_heredocs(text)
-    for before, after, quoted, body in docs:
+    for before, after, literal, body in docs:
         body = "\n".join(body)
-        if not quoted:
+        if not literal:
             body = re.sub(r"\\\n", "", body)
         if not names_kill(body):
             continue
@@ -308,10 +369,10 @@ def judge(text):
         if RUNNER.search(" ".join(own) + " " + after) or after.rstrip()[-1:] in ("\\", "|") \
                 or (RUNNER.search(rest) and not message):
             raise Refuse("a kill in a heredoc, in a command that also runs a shell", ALONE)
-        if not quoted and any(names_kill(s) for s in substitutions(re.sub(r"\\.", "  ", body))):
+        if not literal and any(map(names_kill, views(body, "<<")[1])):
             raise Refuse("a kill inside a substitution in a heredoc", ALONE)
-    clean, live = views(rest)
-    if any(names_kill(s) for s in substitutions(live)):
+    clean, subs = views(rest)
+    if any(map(names_kill, subs)):
         raise Refuse("a kill inside a command or process substitution", ALONE)
     for words in commands(clean):
         check(words, clean)
@@ -320,7 +381,7 @@ def judge(text):
 def main():
     d = json.loads(sys.stdin.read())
     if d.get("tool_name") == "Bash":
-        text = d["tool_input"]["command"]
+        text, what = d["tool_input"]["command"], ""
         try:
             if names_kill(text):
                 judge(text)
@@ -328,8 +389,6 @@ def main():
             what, instead = f"a kill in shell text this guard cannot parse ({e})", ALONE
         except Refuse as e:
             what, instead = e.args
-        else:
-            what = ""
         if what:
             print(f"BLOCKED (team kill guard): {what}. Instead: {instead}. Nothing in this Bash call was run.")
             return 2

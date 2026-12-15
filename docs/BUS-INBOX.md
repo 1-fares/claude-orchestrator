@@ -77,7 +77,8 @@ message as text, as `wait` does), and a daemon that reports a follower whose hea
 - `bin/hooks/standing-rules.sh` (SessionStart) prints the step-4 reminder after every compaction and
   `/clear`: a role's working tree is not the engine tree, so this file's text is not reloaded there.
 - `bin/hooks/stop-bus-reader.sh` (Stop) blocks a team role from ending its turn with its reader unarmed
-  or its listener dead, and names the command to run. It never blocks twice in a row and fails open.
+  or its listener dead, and names the command to run. It blocks once per turn, also when
+  another Stop hook blocked first, and fails open.
   It finds `bin/bus-inbox.py` next to itself and reads `TEAM_DIR`, so wire it from the engine clone, in
   the settings every role session loads (a role's project dir is its working tree, not this clone):
 

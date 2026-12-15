@@ -118,6 +118,17 @@ for t in '["Manager <manager@example.com>"]' '["manager@example.com", "boss@exam
   to "$t"; allowed $? "allowed: to=$t"
 done
 
+# A word beside an address that is neither an address nor a display name or a comment would be a recipient nobody checked.
+for t in '"manager@example.com, bob"' '"bob; manager@example.com"' '"manager@example.com bob"' '["manager@example.com, bob"]' '"manager@example.com, @bob"' \
+         '"manager@example.com, Bob <bob>"' '"bob, Manager <manager@example.com>"' '"manager@example.com; x＠other.invalid"' \
+         '[{"address": "manager@example.com, bob"}]' '[{"address": "bob", "email": "manager@example.com"}]' '{"to": ["manager@example.com", "bob"]}'; do
+  to "$t"; refused $? "RULE 10 (gate): the recipient" "refused: to=$t"
+done
+for t in '"Manager <manager@example.com>, \"Boss, The\" <boss@example.com>"' '["Boss, The <boss@example.com>"]' '"manager@example.com,"' '"manager@example.com boss@example.com"' \
+         '[{"emailAddress": {"address": "manager@example.com", "name": "The Manager"}, "type": "required"}]' '["Boss (The) <boss@example.com> (old)"]'; do
+  to "$t"; allowed $? "allowed: to=$t"
+done
+
 echo "7. accented text passes, also when python's stdio would be ASCII"
 fresh utf8
 for e in "LANG=C.UTF-8" "PYTHONIOENCODING=ascii" "LC_ALL=POSIX PYTHONUTF8=0"; do
