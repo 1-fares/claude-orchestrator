@@ -39,6 +39,19 @@ block 'eval rm -rf "$X"'
 block 'echo $(rm -f /tmp/*.y)'
 block 'X=1 rm -f /tmp/*.z'
 block 'true && rm -f /tmp/*.w'
+echo "2h. quotes start anew inside a quoted substitution"
+block "a=\"\$(sed 's/\"//g' x)\"; rm /tmp/foo*; b=\"\$(sed 's/\"//g' y)\""
+block "a=\"\`sed 's/\"//g' x\`\"; rm /tmp/foo*; b=\"\`sed 's/\"//g' y\`\""
+block 'a="$(cd "$(dirname "$0")" && rm -f /tmp/x*)"'
+block 'a="$(cd /tmp && (rm -f x*))"'
+block "echo \"\$(echo 'rm -rf /tmp/x')\" | bash"
+allow 'a="$(cd "$(dirname "$0")" && rm -f /tmp/x)"'
+allow "a=\"\$(sed 's/\"//g' x)\"; echo 'rm /tmp/foo*'; b=\"\$(sed 's/\"//g' y)\""
+allow 'a="$(grep "rm -f /tmp/*" x)"'
+allow "git commit -m \"\$(cat <<'EOF'
+docs: don't say rm * (see \"a\"
+EOF
+)\""
 echo "2b. quoting the guard cannot parse, and shells fed removal text"
 block "echo \$'it\\'s'; rm -rf /tmp/tmp.*"
 block "echo \$'it\\'s'; rm -f /tmp/literal-but-unparseable"

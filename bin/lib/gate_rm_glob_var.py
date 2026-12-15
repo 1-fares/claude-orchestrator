@@ -32,6 +32,7 @@ INTERP_DYN = re.compile(r"glob|[*?$]|readdir|listdir|scandir|iterdir|\bwalk|forE
 interp_bodies = []   # code fed to an interpreter by heredoc, here-string or pipe
 RAW_RM = re.compile(r"(^|[\s;&|(`'\"/\\])(rm|unlink)(\s|$)|-delete\b")
 HEREDOC = re.compile(r"(?<!<)<<(-?)[ \t]*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\2")
+NESTED = "\ue000"   # stands for a `"` inside a "$(...)", which shlex would read as the end of the outer quote
 
 try:
     d = json.loads(sys.stdin.read() or "{}")
@@ -46,26 +47,31 @@ hits = []
 def strip_comments(text):
     """Drop shell comments the way bash does: `#` starts one only at the start of a word and
     outside quotes. shlex would cut at ANY unquoted `#`, so `rm -rf /tmp/a#*` lost its glob and
-    read as a literal path, while bash removes everything the glob matches."""
-    out, i, n = [], 0, len(text)
-    q = None   # the open quote, or None
+    read as a literal path, while bash removes everything the glob matches.
+    Returns (text, subs). Quotes start anew inside a "$(...)" or a "`...`", which shlex does not know:
+    a `"` in there becomes NESTED, and subs holds the text of each one, for scan()."""
+    out, subs, stack, i, n = [], [], [], 0, len(text)
+    q, end, depth, start = None, "", 0, 0   # the open quote, or None; the quoted substitution around it
     while i < n:
-        c = text[i]
-        if q:
-            out.append(c)
-            if c == "\\" and q == '"' and i + 1 < n:
-                out.append(text[i + 1]); i += 2; continue
-            if c == q: q = None
-            i += 1; continue
-        if c == "\\" and i + 1 < n:
+        c, two = text[i], text[i:i + 2]
+        if c == "\\" and q != "'" and i + 1 < n:
             out.append(c); out.append(text[i + 1]); i += 2; continue
-        if c in "'\"":
-            q = c; out.append(c); i += 1; continue
-        if c == "#" and (not out or out[-1] in " \t\n;&|("):
+        if c == "#" and not q and (not out or out[-1] in " \t\n;&|("):
             while i < n and text[i] != "\n": i += 1
             continue
-        out.append(c); i += 1
-    return "".join(out)
+        if stack and c == end and (c == "`" or not (q or depth)):
+            if len(stack) == 1: subs.append(text[start:i])   # scan() finds the ones inside it
+            q, end, depth, start = stack.pop()
+        elif q == '"' and (c == "`" or two == "$("):
+            stack.append((q, end, depth, start))
+            if c == "$": out.append(c); i += 1; c = "("
+            q, end, depth, start = None, "`" if c == "`" else ")", 0, i + 1
+        elif c == q: q = None
+        elif not q and c in "'\"": q = c
+        elif not q: depth += {"(": 1, ")": -1}.get(c, 0)
+        out.append(NESTED if c == '"' and stack else c); i += 1
+    if stack: raise ValueError("a substitution without its end")
+    return "".join(out), subs
 
 
 def join_continuations(text):
@@ -79,7 +85,8 @@ def join_continuations(text):
 
 
 def segments(text):
-    lex = shlex.shlex(strip_comments(join_continuations(text)), posix=True, punctuation_chars=";&|()\n")
+    # text as strip_comments returns it
+    lex = shlex.shlex(text, posix=True, punctuation_chars=";&|()\n")
     lex.whitespace = " \t\r"; lex.whitespace_split = True
     lex.commenters = ""   # comments are already gone; a bare `#` in a path is data
     segs, cur = [], []
@@ -87,7 +94,7 @@ def segments(text):
         if t and set(t) <= set(";&|()\n"):
             if cur: segs.append(cur); cur = []
         else:
-            cur.append(t)
+            cur.append(t.replace(NESTED, '"'))
     if cur: segs.append(cur)
     return segs
 
@@ -150,11 +157,13 @@ def scan(text, depth=0):
     for m in re.finditer(r"`([^`]*)`|\$\(([^()]*)\)", text):
         scan(m.group(1) or m.group(2) or "", depth + 1)
     try:
-        segs = segments(text)
+        flat, subs = strip_comments(join_continuations(text))
+        segs = segments(flat)
     except ValueError:
         # Unparseable (e.g. $'...' ANSI-C quoting) but bash may still run it: refuse any removal in it.
         if RAW_RM.search(text): hits.append("a command this guard cannot parse that contains rm, unlink or -delete")
         return
+    for s in subs: scan(s, depth + 1)
     def unwrap(sg):
         # Leading keywords, VAR=value assignments and wrappers (`sudo bash`, `timeout 5 bash`)
         # are not the command: strip them before asking what the command IS.
