@@ -20,7 +20,9 @@ WHAT. Two layouts are handled, each exactly two levels under the root, neither l
 A directory moves to the same two names under <archive>/<YYYY-MM-DD>/ only when ALL of these hold, in both layouts.
 What cannot be read or asked is a skip, never a pass:
   1. the session's transcript <projects>/<project>/<session>.jsonl exists and is older than --min-age-h hours;
-  2. no live Claude Code session record (<sessions>/<pid>.json of a live pid) names <session>;
+  2. no Claude Code session record (<sessions>/<pid>.json) names <session>, except one written in this pid namespace
+     for a pid that no process has any more. When <sessions> cannot be listed, a record cannot be read, or all of them
+     come from another pid namespace than this process, the whole run is refused (rc 2);
   3. no process of this uid (other than this one) names <session> or <id> in its cmdline, its cwd, its environ, or an
      open fd, also through a symlink (environ is what catches a process whose notification sink or log variable
      points into the scratchpad, for example an orphaned throwaway tmux server that can still page);
@@ -63,7 +65,8 @@ Callers: bin/disk-tmp-watchdog.sh on each WARN/FREEZE entry caused by /tmp, and 
 
 Usage: tmp-scratch-mover.py [--apply] [--root DIR] [--projects DIR] [--sessions DIR] [--archive DIR] [--notes DIR]...
                             [--log FILE] [--min-age-h N] [--max-archive-pct P]
-Exit: 0 ok (moves and skips alike) | 2 bad arguments or unusable root/archive | 3 a move failed (the rest still ran).
+Exit: 0 ok (moves and skips alike) | 2 bad arguments or settings, unusable root, archive or session records; nothing
+      moved | 3 a move failed (the rest still ran).
 """
 import argparse
 import json
@@ -119,34 +122,56 @@ class Log:
                 print(f"{now_z()} WARN cannot write log {self.path!r}: {e}", file=sys.stderr, flush=True)
 
 
-def live_session_owners(sessions_dir):
-    """{sessionId: pid} from Claude Code's <sessions>/<pid>.json for every pid that is still alive.
+def live_sessions(sessions_dir):
+    """({sessionId: why it counts as live}, problem) from Claude Code's <sessions>/<pid>.json records.
 
     An idle live session (stopped at a usage limit, no background task) may name its id nowhere in /proc; this record
-    is Claude Code's own pid->session map. A file whose pid is gone is ignored; an unreadable one is not trusted away:
-    its pid, if alive, is reported with the session it might hold as '?'."""
-    owners, unknown = {}, []
+    is Claude Code's own pid->session map. Its pid means something only in the pid namespace that it was written in,
+    which pidDomain names ("linux:<machine id>:pid:[<inode>]"): a session is dead only when its record is from this
+    namespace and no process here has the pid. One from another namespace or host, or one that does not say, keeps its
+    session. problem (no answer is safe then, so the caller moves nothing): the directory cannot be listed, a record
+    cannot be read, or every record that names a namespace names another one, so that this process is the odd one
+    out and sees none of the processes the records are about."""
+    try:
+        with open("/etc/machine-id", encoding="ascii", errors="replace") as f:
+            machine = ":%s:" % f.read().strip()
+    except OSError:
+        machine = ""
+    here = ":" + os.readlink("/proc/self/ns/pid")
+    owners, ours, others = {}, 0, 0
     try:
         names = os.listdir(sessions_dir)
-    except OSError:
-        return owners, unknown
+    except OSError as e:
+        return owners, f"the session records cannot be listed ({sessions_dir}: {e.strerror})"
     for n in names:
         if not n.endswith(".json") or not n[:-5].isdigit():
             continue
-        pid = int(n[:-5])
-        if not os.path.exists(f"/proc/{pid}"):
+        pid, path, rec = int(n[:-5]), os.path.join(sessions_dir, n), None
+        for wait in (0.05, 0.2, 0):   # a record being rewritten is read again
+            try:
+                with open(path, encoding="utf-8") as f:
+                    rec = json.load(f)
+                break
+            except FileNotFoundError:   # the session ended just now
+                rec = {}
+                break
+            except (OSError, ValueError):
+                time.sleep(wait)
+        if rec == {}:
             continue
-        try:
-            with open(os.path.join(sessions_dir, n), encoding="utf-8") as f:
-                sid = json.load(f).get("sessionId")
-        except (OSError, ValueError, AttributeError):
-            unknown.append(pid)
-            continue
-        if isinstance(sid, str) and sid:
-            owners[sid] = pid
-        else:
-            unknown.append(pid)
-    return owners, unknown
+        sid, domain = (rec.get("sessionId"), rec.get("pidDomain")) if isinstance(rec, dict) else (None, None)
+        if not isinstance(sid, str) or not sid:
+            return owners, f"unreadable session record {path}"
+        same = isinstance(domain, str) and domain.endswith(here) and machine in domain
+        ours, others = ours + same, others + (bool(domain) and not same)
+        if os.path.exists(f"/proc/{pid}") and (same or not domain):
+            owners[sid] = f"live Claude session pid {pid} ({path})"
+        elif not same:
+            owners[sid] = f"its session may be live: {path} is " + (
+                "from another pid namespace or host" if domain else "from no named pid namespace")
+    if others and not ours:
+        return owners, f"every session record in {sessions_dir} is from another pid namespace or host than this process"
+    return owners, None
 
 
 def closed_dirs(top):
@@ -546,12 +571,10 @@ def main(argv):
     fine = settings["TMP_SCRATCH_UNREADABLE_OK"].split(",")
     procs = checks.scan_processes(a.uid, os.getpid(), fine)
     unreadable = [(p["pid"], p["comm"], p["missing"]) for p in procs if p["missing"]]
-    owners, unknown_owners = live_session_owners(a.sessions)
-    if unknown_owners:
-        # A live Claude process whose session record cannot be read could own any session: move nothing.
-        log(f"start {mode}: REFUSED, unreadable session record for live pid(s) "
-            + ",".join(map(str, unknown_owners)) + f" in {a.sessions}; nothing moved")
-        return 0
+    owners, problem = live_sessions(a.sessions)
+    if problem:
+        log(f"start {mode}: REFUSED, {problem}: any session may be live; nothing moved")
+        return 2
     log(f"start {mode} root={root} archive={archive}/{day} min-age={a.min_age_h:g}h procs={len(procs)}"
         f" live-sessions={len(owners)}"
         + (" unreadable=" + ";".join(f"{p}:{c}:{'/'.join(m)}" for p, c, m in unreadable) if unreadable else ""))
@@ -675,7 +698,7 @@ def main(argv):
                     if age < a.min_age_h:
                         return f"transcript {age:.1f}h old" + tag
                     if osession in owners:
-                        return f"live Claude session pid {owners[osession]} ({a.sessions}/{owners[osession]}.json)" + tag
+                        return owners[osession] + tag
                     hits = refs(procs_now, session)
                     if hits:
                         return "referenced by " + ", ".join(f"pid {p} ({c}, {f})" for p, c, f in hits[:5]) + tag
@@ -752,15 +775,14 @@ def main(argv):
                 if not holder:
                     # Re-check every condition immediately before the move (a session can start in between).
                     procs_now = checks.scan_processes(a.uid, os.getpid(), fine)
-                    owners_now, unknown_now = live_session_owners(a.sessions)
+                    owners_now, problem = live_sessions(a.sessions)
                     owners.clear()
                     owners.update(owners_now)
                     sowners.clear()
                     sowners.update(scratch_owners(a.projects))
                     refresh_state()
                     # closed_dirs just chmod-ed these dirs, which sets their ctime: they count by mtime only.
-                    holder = (f"unreadable session record for live pid(s) {unknown_now}" if unknown_now
-                              else why_not(procs_now, mtime_only=[d for d, _m in changed]))
+                    holder = problem or why_not(procs_now, mtime_only=[d for d, _m in changed])
                 if holder:
                     restore_modes(changed)
                     log(f"SKIP {label!r}: {holder}")
@@ -809,13 +831,13 @@ def main(argv):
                 procs_now = checks.scan_processes(a.uid, os.getpid(), fine)
                 holder = checks.lsof_holders(qp)
                 if not holder:
-                    owners_now, unknown_now = live_session_owners(a.sessions)
+                    owners_now, problem = live_sessions(a.sessions)
                     owners.clear()
                     owners.update(owners_now)
                     refresh_state()
-                    holder = (f"unreadable session record for live pid(s) {unknown_now}" if unknown_now else why_not(
+                    holder = problem or why_not(
                         procs_now, path=qp,
-                        mtime_only=[qp] + [qp + d[len(src):] for d, _m in changed if d == src or d.startswith(src + "/")]))
+                        mtime_only=[qp] + [qp + d[len(src):] for d, _m in changed if d == src or d.startswith(src + "/")])
                 holder = holder or checks.mount_reason(qp, procs_now)
                 if holder:
                     try:

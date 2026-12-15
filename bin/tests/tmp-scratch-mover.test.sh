@@ -59,6 +59,10 @@ PY
 TMP_SCRATCH_UNREADABLE_OK="$(load 'names = [p["comm"] for p in m.checks.scan_processes(os.getuid(), os.getpid()) if p["missing"]]
 print(",".join([m.conf.DEFAULTS["TMP_SCRATCH_UNREADABLE_OK"]] + names))')"; export TMP_SCRATCH_UNREADABLE_OK
 
+DOMAIN="linux:$(cat /etc/machine-id 2>/dev/null):$(readlink /proc/self/ns/pid)"   # what Claude Code writes as pidDomain
+# record <dir> <pid> <session> [pidDomain]: a session record as Claude Code writes it, from this pid namespace by default
+record() { printf '{"pid":%s,"sessionId":"%s","pidDomain":"%s"}\n' "$2" "$3" "${4-$DOMAIN}" > "$1/$2.json"; }
+
 # mk <session> [fresh]: a session dir with a file and a transcript (old unless "fresh").
 mk() {
   mkdir -p -- "$R/$PJ/$1/scratchpad" && printf 'data %s\n' "$1" > "$R/$PJ/$1/scratchpad/f.txt"
@@ -91,8 +95,7 @@ RUN_LOG="$R/$PJ/live-env/scratchpad/run.log" timeout 300 sleep 300 & p_env=$!; h
 fdfile="$R/$PJ/live-fd/scratchpad/f.txt"
 ( exec 7<"$fdfile"; unset fdfile; cd /; exec timeout 300 sleep 300 ) & p_fd=$!; helpers+=("$p_fd")
 timeout 300 sleep 300 & p_rec=$!; helpers+=("$p_rec")
-printf '{"pid":%s,"sessionId":"live-rec"}\n' "$p_rec" > "$S/$p_rec.json"
-printf '{"pid":%s,"sessionId":"dead-rec"}\n' 999999999 > "$S/999999999.json"
+record "$S" "$p_rec" live-rec; record "$S" 999999999 dead-rec
 sleep 0.5
 grep -qa live-env "/proc/$p_env/environ" && ! grep -qa live-env "/proc/$p_env/cmdline" \
   && ok "precondition: the environ helper names live-env in its environ only" || no "precondition environ" ""
@@ -216,8 +219,8 @@ kept prev-failed && grep -q "SKIP '$PJ/prev-failed': an earlier move failed (202
 echo "== 3. refusals for a whole run"
 mk dead-2; echo '{not json' > "$S/$p_rec.json"
 out="$(run --apply)"
-kept dead-2 && grep -q "REFUSED, unreadable session record for live pid(s) $p_rec" <<<"$out" && ok "an unreadable session record of a live pid stops the run" || no "unreadable record" "$out"
-printf '{"pid":%s,"sessionId":"live-rec"}\n' "$p_rec" > "$S/$p_rec.json"
+kept dead-2 && grep -q "REFUSED, unreadable session record $S/$p_rec.json" <<<"$out" && ok "an unreadable session record stops the run" || no "unreadable record" "$out"
+record "$S" "$p_rec" live-rec
 ( exec 9>>"$R/.tmp-scratch-mover.lock"; flock -n 9 && run --apply > "$W/second.out" 2>&1 )
 grep -q "another run holds the lock" "$W/second.out" && kept dead-2 && ok "a second run on the same root does nothing" || no "lock" "$(cat "$W/second.out")"
 ( exec 9>>"$R/.tmp-scratch-mover.lock"; flock -n 9 && run --apply --archive "$W/other-archive" > "$W/third.out" 2>&1 )
@@ -415,7 +418,7 @@ iU=000000000042; mkdir -p "$R7/s/$iU/scratchpad"; echo u > "$R7/s/$iU/scratchpad
 old_ts="$(date -u -d '3 days ago' +%Y-%m-%dT%H:%M:%S.000Z)"
 printf '{"type":"user","timestamp":"%s","text":"cat %s/s/%s/scratchpad/f.txt"}\n' "$old_ts" "$R7" "$iO" >> "$P7/$PJ/$sL.jsonl"
 old "$P7/$PJ/$sL.jsonl"
-timeout 600 sleep 600 & p7_rec=$!; helpers+=("$p7_rec"); printf '{"pid":%s,"sessionId":"%s"}\n' "$p7_rec" "$sL" > "$S7/$p7_rec.json"
+timeout 600 sleep 600 & p7_rec=$!; helpers+=("$p7_rec"); record "$S7" "$p7_rec" "$sL"
 ( cd "$R7/s/$iC/scratchpad" && exec timeout 600 sleep 600 ) & helpers+=("$!")
 TSM_SESSION="$sE" timeout 600 sleep 600 & p7_env=$!; helpers+=("$p7_env")
 sleep 32
@@ -515,7 +518,7 @@ kept8() { [ -f "$R8/$PJ/$(u "$1")/scratchpad/f.txt" ] && [ ! -e "$A/$day/$PJ/$(u
 for i in 1 2 3 4 5 6 7; do mk8 "$i"; done                 # 1 is the positive control
 new "$R8/$PJ/$(u 2)/scratchpad/f.txt"                      # 2: something in it was written lately
 live8=eeee9999-aaaa-4000-8000-0000000000e1                 # a live session; its transcript names 3 now, and 5 only long ago
-timeout 600 sleep 600 & p8=$!; helpers+=("$p8"); printf '{"pid":%s,"sessionId":"%s"}\n' "$p8" "$live8" > "$S8/$p8.json"
+timeout 600 sleep 600 & p8=$!; helpers+=("$p8"); record "$S8" "$p8" "$live8"
 # The entry about 3 also holds an older time, in the result of a tool: the newest time in it counts. 6 is named by this
 # script's own output only. The last line is still being written.
 { printf '{"type":"user","sessionId":"%s","toolUseResult":{"timestamp":"%s"},"text":"cd %s","timestamp":"%s"}\n' "$live8" "$old_ts" "$R8/$PJ/$(u 3)" "$now_ts"
@@ -585,6 +588,23 @@ sys.exit(m.main(sys.argv[4:]))' "$NB" "$1" --root "$R8" --projects "$P8" --sessi
 out="$(nodocker "$W/no.sock" "")"; grep -q "WOULD MOVE '$PJ/$(u 10)'" <<<"$out" && ok "a host without docker: no containers, the session may move" || no "no docker" "$out"
 out="$(nodocker "$W/docker.sock" "")"; kept8 10 'docker mounts cannot be read' && out="$(nodocker "$W/no.sock" tcp://127.0.0.1:1)" && kept8 10 'docker mounts cannot be read' \
   && ok "a docker socket or DOCKER_HOST without a client on PATH: docker cannot be asked, nothing moves" || no "docker socket" "$out"
+
+echo "== 12. which sessions are live is known, or nothing moves"
+S9="$W/sessions9"; mkdir -p "$S9"; for i in 11 12 13 14; do mk8 "$i"; done; settle
+run9() { run8 --sessions "$1" "${@:2}"; }
+none_moved() { [ "$rc" = 2 ] && grep -q "REFUSED, .*$1.*nothing moved" <<<"$out" && ! grep -q 'MOVE' <<<"$out" && [ -d "$R8/$PJ/$(u 11)" ]; }
+out="$(run9 "$W/no-such-sessions" --apply)"; rc=$?
+none_moved 'the session records cannot be listed' && ok "a missing record directory refuses the run, rc 2" || no "missing records" "rc=$rc $out"
+chmod 000 "$S9"; out="$(run9 "$S9" --apply)"; rc=$?; chmod 700 "$S9"
+none_moved 'the session records cannot be listed' && ok "... and so does one that cannot be read" || no "unreadable records" "rc=$rc $out"
+record "$S9" 999999998 "$(u 12)" "linux:0123456789abcdef0123456789abcdef:pid:[1]"
+out="$(run9 "$S9" --apply)"; rc=$?
+none_moved 'is from another pid namespace or host than this process' && ok "records from another pid namespace only: this process cannot see theirs, refused, rc 2" || no "odd one out" "rc=$rc $out"
+record "$S9" 999999997 "$(u 11)"; printf '{"pid":999999996,"sessionId":"%s"}\n' "$(u 13)" > "$S9/999999996.json"
+out="$(run9 "$S9" --apply)"; rc=$?
+[ "$rc" = 0 ] && kept8 12 'its session may be live: .* is from another pid namespace or host' && kept8 13 'its session may be live: .* is from no named pid namespace' \
+  && ok "a session whose record is from another pid namespace, or does not say, is kept though no process here has its pid" || no "foreign record" "rc=$rc $out"
+gone8 11 && gone8 14 && ok "control: a record from this namespace whose pid is gone, and no record at all: moves" || no "own dead record" "$out"
 
 printf '\ntmp-scratch-mover: %d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ] && [ "$pass" -gt 0 ]
