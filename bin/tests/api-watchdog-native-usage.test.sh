@@ -7,7 +7,7 @@
 # queued, and the send-now chord (ctrl+x ctrl+s) ends the wait. One scenario per branch:
 #   L   the role list: path resolution, comments, first word, missing file, the shipped list names nobody
 #   W   usage_wall_state: nothing on record, limit stands, a later real call (also in another session), reset
-#       passed, unreadable
+#       passed, unreadable; a call that was running when the limit was reached; a limit for one model family
 #   1   banner on a listed role: stalled-usage, "native": true, no key at all; entry, wall read, page and status
 #       hook as for the dialog
 #   2   listed role busy and frozen while the account's limit stands: no Escape, no "looks hung" nudge (control: the
@@ -30,6 +30,9 @@
 #   15  a draft in the role's input box: the send-now chord would send the draft as a turn, so neither release types or
 #       presses anything and GAVE UP tells the orchestrator that a draft is in the box; a draft gone by release 2 or
 #       before GAVE UP is not named; text that shows in the box after our line went in stops the chord
+#   16  a limit seen standing after a release starts a new episode: its own two releases, confirmed again, the first one
+#       NATIVE_EPISODE_GAP_SEC after the last release, also when the role worked in between and after GAVE UP
+#   17  an answer of another model family, or of a call that was already running, releases nobody
 #
 # Runs the REAL api-watchdog --once (and team-broadcast, usage-wait-check) against a stand-in tmux (no tmux server,
 # bus, ntfy or real status hook is reached). Transcripts are fixtures in the scratch directory, read through USAGE_WALL_PROJECTS_DIR,
@@ -153,7 +156,7 @@ scenario() {
 run_once() {
   env -u NTFY_URL -u NOTIFY_ACTION_SOURCES -u API_WATCHDOG_BUS_SEND -u DEPLOY_DIR -u NATIVE_USAGE_FALLBACK_SEC \
     -u NATIVE_CLEAR_CONFIRM_SEC -u NATIVE_RESET_GRACE_SEC -u NATIVE_RELEASE_CHECK_SEC -u NATIVE_SEND_NOW_KEYS \
-    -u STUCK_WATCHDOG_DISABLED \
+    -u STUCK_WATCHDOG_DISABLED -u NATIVE_EPISODE_GAP_SEC \
     PATH="$S/bin:$PATH" TEAM_DIR="$TD" TEAM_DIR_ALLOW_OVERRIDE=1 API_WATCHDOG_BUS_SINK="$S/bus" \
     NOTIFY_SINK="$S/sink" NOTIFY_LOG="$S/sink.log" NOTIFY_STATE_DIR="$S/notify$n" NOTIFY_HOURS=0000-2400 NOTIFY_DAYS=1-7 \
     TEAM_STATUS_HOOK="$S/bin/status-hook" WATCHDOG_SESSIONS_DIR="$S/sessions" COMPACT_PROJECT_DIR="$PJ/p" \
@@ -197,10 +200,10 @@ releases() { count 'usage-wait native RELEASE [12]/2: ' "$TD/audit/api-watchdog/
 orch_told() { count "orchestrator -l .*still in Claude Code's usage wait after two releases" "$S/sendlog"; }
 orch_draft() { count 'orchestrator -l .*a draft is in its input box' "$S/sendlog"; }
 logged_re() { local a; a="$(alog "$1")"; grep -q -- "$2" <<<"$a"; }
-# rec <role>: the episode record as r_opened r_walled r_clear r_rel1 r_rel2 r_seen r_wreset r_spent r_draft.
+# rec <role>: the episode record as r_opened r_walled r_clear r_rel1 r_rel2 r_seen r_wreset r_spent r_draft r_last.
 rec() {
-  r_opened=""; r_walled=""; r_clear=""; r_rel1=""; r_rel2=""; r_seen=""; r_wreset=""; r_spent=""; r_draft=""
-  read -r r_opened r_walled r_clear r_rel1 r_rel2 r_seen r_wreset r_spent r_draft < "$TD/health/$1.usage-native" 2>/dev/null
+  r_opened=""; r_walled=""; r_clear=""; r_rel1=""; r_rel2=""; r_seen=""; r_wreset=""; r_spent=""; r_draft=""; r_last=""
+  read -r r_opened r_walled r_clear r_rel1 r_rel2 r_seen r_wreset r_spent r_draft r_last < "$TD/health/$1.usage-native" 2>/dev/null
 }
 # episode <role> <opened-ago> <walled-ago> <clear-ago> <rel1-ago> <rel2-ago> [draft]: write an open episode whose times
 # lie that many seconds back ("-" = not yet), read clear twice, its reset a day ahead. Time moves on without sleeping.
@@ -209,7 +212,7 @@ episode() {
   for a in "$2" "$3" "$4" "$5" "$6"; do [ "$a" = - ] && f="$f 0" || f="$f $((now - a))"; done
   printf '%s 2 %s 0 %s\n' "${f# }" "$((now + 86400))" "${7:-0}" > "$TD/health/$1.usage-native"
 }
-# later <role> <field: 3 clear, 4 rel1, 5 rel2> <seconds>: that time of the open episode lies <seconds> back.
+# later <role> <field: 3 clear, 4 rel1, 5 rel2, 10 last> <seconds>: that time of the open episode lies <seconds> back.
 later() { awk -v f="$2" -v v="$(( $(date +%s) - $3 ))" '{ $f = v; print }' "$TD/health/$1.usage-native" > "$TD/health/x" && mv "$TD/health/x" "$TD/health/$1.usage-native"; }
 
 echo "L. the role list"
@@ -250,11 +253,20 @@ echo "W. usage_wall_state (the account's limit)"
 W="$S/wall"; mkdir -p "$W/a" "$W/b"
 ts() { date -u -d "$1" +%Y-%m-%dT%H:%M:%S.000Z; }
 refusal() { printf '{"type":"assistant","timestamp":"%s","isApiErrorMessage":true,"quotaLimits":{"status":"rejected","resetsAt":%s,"rateLimitType":"seven_day"},"message":{"model":"<synthetic>"}}\n' "$(ts "$1")" "$2"; }
-realcall() { printf '{"type":"assistant","timestamp":"%s","message":{"model":"claude-test-model"}}\n' "$(ts "$1")"; }
+# realcall <answered> [model] [begun]: an answered call as Claude Code writes it: the prompt it answers, then two
+# records of one message. limit <when> <reset> <type>: a refusal with its rateLimitType.
+realcall() {
+  printf '{"type":"user","timestamp":"%s","message":{"role":"user","content":"x"}}\n' "$(ts "${3:-$1}")"
+  printf '{"type":"assistant","timestamp":"%s","message":{"id":"m%s","model":"%s"}}\n' "$(ts "$1")" "$((++mid))" "${2:-claude-test-model}"
+  printf '{"type":"assistant","timestamp":"%s","message":{"id":"m%s","model":"%s"}}\n' "$(ts "$1")" "$mid" "${2:-claude-test-model}"
+}
+mid=0
+limit() { refusal "$1" "$2" | sed "s/seven_day/$3/"; }
+# ws [role transcript]
 ws() { (
   # shellcheck source=bin/lib/usage-wall.sh
   . "$repo/bin/lib/usage-wall.sh"
-  USAGE_WALL_PROJECTS_DIR="$W" usage_wall_state; echo "rc=$?"
+  USAGE_WALL_PROJECTS_DIR="$W" usage_wall_state "$(date +%s)" "${1:-}"; echo "rc=$?"
 ) | tr '\n' ' '; }
 now=$(date +%s)
 r="$(ws)"; [ "$r" = "clear rc=1 " ] && ok "nothing on record: clear" || bad "empty: $r"
@@ -266,6 +278,34 @@ refusal '-5 minutes' $((now - 60)) > "$W/a/s1.jsonl"; realcall '-1 day' > "$W/b/
 r="$(ws)"; [ "$r" = "clear rc=1 " ] && ok "a refusal whose reset has passed: clear" || bad "passed: $r"
 r="$( ( . "$repo/bin/lib/usage-wall.sh"; USAGE_WALL_PROJECTS_DIR="$W" USAGE_WALL_LOOKBACK_SEC=x usage_wall_state; echo "rc=$?" ) | tr '\n' ' ')"
 [ "$r" = "unknown rc=2 " ] && ok "transcripts unreadable: unknown, exit 2" || bad "unknown: $r"
+# A call that was running when the limit was reached is still answered: that answer ends no limit. The next call does.
+W="$S/wall2"; mkdir -p "$W/a" "$W/b"; far=$((now + 86400))
+limit '-5 minutes' "$far" five_hour > "$W/a/s1.jsonl"; realcall '-1 minute' claude-opus-5-5 '-6 minutes' > "$W/b/s2.jsonl"
+r="$(ws)"; [ "$r" = "walled five_hour $far rc=0 " ] && ok "the answer of a call begun before the refusal: still walled" || bad "running call: $r"
+realcall '-1 minute' claude-opus-5-5 '-2 minutes' >> "$W/b/s2.jsonl"
+r="$(ws)"; [ "$r" = "clear rc=1 " ] && ok "the same session's next call, begun after the refusal: clear" || bad "next call: $r"
+printf '{"type":"assistant","timestamp":"%s","message":{"model":"claude-opus-5-5"}}\n' "$(ts '-1 minute')" > "$W/b/s2.jsonl"
+r="$(ws)"; [ "$r" = "walled five_hour $far rc=0 " ] && ok "an answer whose begin is not in the part read: still walled" || bad "unknown begin: $r"
+# A limit for one model family.
+W="$S/wall3"; mkdir -p "$W/a" "$W/b"
+{ realcall '-9 minutes' claude-opus-5-5; limit '-5 minutes' "$far" seven_day_opus; } > "$W/a/opus.jsonl"; realcall '-1 minute' claude-sonnet-5 > "$W/b/sonnet.jsonl"
+r="$(ws)"; [ "$r" = "walled seven_day_opus $far rc=0 " ] && ok "an opus limit, a later sonnet answer: still walled" || bad "other family: $r"
+r="$(ws "$W/a/opus.jsonl")"; [ "$r" = "walled seven_day_opus $far rc=0 " ] && ok "asked for an opus role: walled" || bad "opus role: $r"
+r="$(ws "$W/b/sonnet.jsonl")"; [ "$r" = "clear rc=1 " ] && ok "asked for a sonnet role: no limit for it" || bad "sonnet role: $r"
+realcall '-30 seconds' claude-opus-5-5 > "$W/b/opus2.jsonl"
+r="$(ws)$(ws "$W/a/opus.jsonl")"; [ "$r" = "clear rc=1 clear rc=1 " ] && ok "a later opus answer: clear" || bad "same family: $r"
+# A type that names no family takes that of the refused session; with none in the file, any answer counts.
+W="$S/wall4"; mkdir -p "$W/a" "$W/b"
+{ realcall '-9 minutes' claude-fable-5-2; limit '-5 minutes' "$far" seven_day_overage_included; } > "$W/a/f.jsonl"; realcall '-1 minute' claude-opus-5-5 > "$W/b/o.jsonl"
+r="$(ws)"; [ "$r" = "walled seven_day_overage_included $far rc=0 " ] && ok "a type that names no family: the refused session's own family must answer" || bad "unnamed family: $r"
+limit '-5 minutes' "$far" seven_day_overage_included > "$W/a/f.jsonl"
+r="$(ws)"; [ "$r" = "clear rc=1 " ] && ok "the family cannot be told: any later answer counts, as before" || bad "family unknown: $r"
+# An account-wide limit ends with any family's answer, and an older refusal behind a newer answer is still found.
+W="$S/wall5"; mkdir -p "$W/a" "$W/b"
+limit '-5 minutes' "$far" seven_day > "$W/a/r.jsonl"; touch -d '-5 minutes' "$W/a/r.jsonl"; realcall '-1 minute' claude-sonnet-5 '-6 minutes' > "$W/b/o.jsonl"
+r="$(ws)"; [ "$r" = "walled seven_day $far rc=0 " ] && ok "the refusal is in a file older than a running call's answer: found" || bad "older file: $r"
+realcall '-1 minute' claude-sonnet-5 >> "$W/b/o.jsonl"
+r="$(ws)$(ws "$W/b/o.jsonl")"; [ "$r" = "clear rc=1 clear rc=1 " ] && ok "an account-wide limit: an answer of any family ends it" || bad "account-wide: $r"
 
 echo "1. banner on a listed role"
 scenario implementer; printf '4242\n' > "$S/pane-pid"; wall_on 172800; seed implementer active; pane_banner
@@ -562,6 +602,72 @@ run_once
 [ "$(orch_told)" = 1 ] && [ "$(orch_draft)" = 0 ] && grep -q 'orchestrator -l .*send-now sends whatever is in its input box, so check the box first' "$S/sendlog" \
   && ok "15h the draft cleared before GAVE UP: no draft named, the send-now warning still given" \
   || bad "15h told=$(orch_told) draft=$(orch_draft)" "$(grep orchestrator "$S/sendlog" | tail -1)"
+
+echo "16. the limit stands again after a release"
+# The account reads clear and walled in turn: again writes a refusal now, answered a call begun and answered now.
+again() { refusal now "$(( $(date +%s) + 86400 ))" >> "$PJ/p/$SID.jsonl"; sleep 1; }
+answered() { realcall now >> "$PJ/p/other-session.jsonl"; }
+scenario implementer; wall_on; seed implementer stalled-usage; pane_banner "$BANNER_5H"; printf 'stays\n' > "$S/sendnow-mode"
+run_once; answered; run_once; run_once
+rec implementer; first="$r_rel1"
+[ "$(typed)" = 1 ] && [ "${r_rel1:-0}" -gt 0 ] && ok "16a release 1 of the first episode" || bad "16a typed=$(typed)" "$(alog implementer | tail -2 | tr '\n' ' ')"
+sleep 1; again; run_once
+rec implementer
+[ "$(typed)" = 1 ] && [ "${r_opened:-0}" -ge "$first" ] && [ "$r_rel1 $r_rel2 $r_spent $r_clear" = "0 0 0 0" ] && [ "$r_last" = "$first" ] \
+  && logged_re implementer 'usage-wait native: the limit stands after the release at .*; a new episode, its first release not before ' \
+  && ok "16b it stands again: a new episode, the release fields reset, the last release kept, logged once" \
+  || bad "16b typed=$(typed) record=$(cat "$TD/health/implementer.usage-native")" "$(alog implementer | tail -2 | tr '\n' ' ')"
+later implementer 10 200; answered; run_once
+[ "$(typed)" = 1 ] && ok "16c one clear reading 200 s after the release: nothing typed" || bad "16c typed=$(typed)" "$(alog implementer | tail -1)"
+printf '0\n' > "$TD/health/implementer.usage-native-log"; run_once; run_once
+[ "$(typed)" = 1 ] && logged_re implementer 'but the last release of an earlier episode was at .*; the next one not before ' \
+  && ok "16d confirmed, but inside the gap: nothing typed, logged with the time" || bad "16d typed=$(typed)" "$(alog implementer | tail -2 | tr '\n' ' ')"
+later implementer 10 1801; run_once
+rec implementer
+[ "$(typed)" = 2 ] && [ "$(sendnows)" = 2 ] && [ "${r_rel1:-0}" -gt 0 ] && [ "${r_rel2:-1}" = 0 ] \
+  && ok "16e the gap over, the limit still clear: release 1 of the second episode" || bad "16e typed=$(typed) record=$(cat "$TD/health/implementer.usage-native")" "$(alog implementer | tail -2 | tr '\n' ' ')"
+# Release 1 is past its read-back time when the limit stands again and then reads clear once.
+scenario implementer; wall_on; seed implementer stalled-usage; pane_banner "$BANNER_5H"; episode implementer 9000 400 390 200 -
+run_once; answered; run_once
+[ "$(sends)" = 0 ] && [ "$(releases implementer)" = 0 ] && ok "16f one clear reading after the limit stood again: no release 2" \
+  || bad "16f sends=$(sends)" "$(alog implementer | tail -1)"
+# After GAVE UP: the limit stands, then really ends.
+scenario implementer; wall_on; seed implementer stalled-usage; pane_banner "$BANNER_5H"; episode implementer 9000 8000 7900 7800 7700
+run_once
+answered; run_once; run_once
+[ "$(typed)" = 1 ] && [ "$(sendnows)" = 1 ] && ok "16g both releases spent, the limit stood again and then ended: released" \
+  || bad "16g typed=$(typed) record=$(cat "$TD/health/implementer.usage-native")" "$(alog implementer | tail -2 | tr '\n' ' ')"
+# The role works for a moment after a release that came too early: the closed episode keeps the time of the release.
+scenario implementer; wall_on; seed implementer stalled-usage; pane_banner "$BANNER_5H"
+run_once; answered; run_once; run_once; run_once
+rec implementer
+[ "$(typed)" = 1 ] && [ "${r_opened:-1}" = 0 ] && [ "${r_last:-0}" -gt 0 ] && ok "16h the episode closed by progress keeps the last release" \
+  || bad "16h typed=$(typed) record=$(cat "$TD/health/implementer.usage-native")" "$(alog implementer | tail -2 | tr '\n' ' ')"
+sleep 1; again; pane_banner "$BANNER_5H"; run_once; answered; run_once; run_once; run_once
+[ "$(typed)" = 1 ] && ok "16i refused again and clear again within the gap: nothing more typed" || bad "16i typed=$(typed)" "$(alog implementer | tail -2 | tr '\n' ' ')"
+# Idle at its prompt after a release that came too early: the episode goes on while the limit stands.
+scenario implementer; wall_on; seed implementer active; pane_idle; episode implementer 9000 3000 2900 1900 -
+run_once
+rec implementer
+[ "$(sends)" = 0 ] && [ "${r_opened:-0}" -gt 0 ] && [ "${r_rel1:-1}" = 0 ] && ok "16j idle off the banner, the limit stands after release 1: a new episode, not closed" \
+  || bad "16j sends=$(sends) record=$(cat "$TD/health/implementer.usage-native")" "$(alog implementer | tail -2 | tr '\n' ' ')"
+
+echo "17. answers that do not end the limit"
+scenario implementer; printf '4242\n' > "$S/pane-pid"; seed implementer stalled-usage; pane_banner '✻ Opus limit reached · retrying in 5h (10am) · attempt 1/300'
+{ realcall '-9 minutes' claude-opus-5-5; limit '-5 minutes' "$(( $(date +%s) + 86400 ))" seven_day_opus; } > "$PJ/p/$SID.jsonl"
+run_once; realcall '-1 minute' claude-sonnet-5 > "$PJ/p/other-session.jsonl"; run_once; run_once; run_once
+[ "$(sends)" = 0 ] && ok "17a an opus role under an opus limit, a sonnet role answered: no key over three scans" || bad "17a sends=$(sends)" "$(alog implementer | tail -1)"
+realcall '-30 seconds' claude-opus-5-5 >> "$PJ/p/other-session.jsonl"; run_once; run_once
+[ "$(typed)" = 1 ] && [ "$(sendnows)" = 1 ] && ok "17b an opus call answered: released" || bad "17b typed=$(typed)" "$(alog implementer | tail -1)"
+scenario implementer; wall_on; seed implementer stalled-usage; pane_banner "$BANNER_5H"
+run_once; realcall '-1 minute' claude-test-model '-3 minutes' > "$PJ/p/other-session.jsonl"; run_once; run_once; run_once
+[ "$(sends)" = 0 ] && ok "17c the last answer of a call begun before the limit: no key over three scans" || bad "17c sends=$(sends)" "$(alog implementer | tail -1)"
+# A sonnet role is not held by an opus limit: its frozen pane gets the interrupt and the nudge as without a limit.
+scenario implementer; printf '4242\n' > "$S/pane-pid"; seed implementer active; pane_busy
+realcall '-20 minutes' claude-sonnet-5 > "$PJ/p/$SID.jsonl"; limit '-5 minutes' "$(( $(date +%s) + 86400 ))" seven_day_opus > "$PJ/p/other-session.jsonl"
+frozen_scan implementer
+[ "$(escapes)" = 1 ] && [ "$(hung)" = 1 ] && ok "17d a frozen sonnet role under an opus limit: interrupted and nudged, not held" \
+  || bad "17d esc=$(escapes) hung=$(hung)" "$(alog implementer | tr '\n' ' ')"
 
 printf '\napi-watchdog-native-usage.test: pass=%d fail=%d\n' "$pass" "$fail"
 [ "$pass" -gt 0 ] || { echo "  FAIL pass=0, asserted nothing"; exit 2; }

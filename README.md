@@ -709,9 +709,10 @@ is left to Claude Code's own usage-limit wait. It must run with
 limit such a session shows a banner (`✻ Weekly limit reached · retrying in 3m 0s
 · attempt 1/300`) and retries by itself. The watchdog records the banner as
 `stalled-usage` with `"native": true` and logs and pages the limit as for the
-dialog, but while the account's limit stands (the newest refusal against the
-newest real call across `~/.claude/projects`, `bin/lib/usage-wall.sh`) it types
-nothing into a listed role: no Escape, no `try again`, no stuck nudge or
+dialog, but while the account's limit stands (the newest refusal across
+`~/.claude/projects` against the newest answered call that began after it,
+`bin/lib/usage-wall.sh`; for the limit of one model family only that family's
+calls count, and only its roles are held) it types nothing into a listed role: no Escape, no `try again`, no stuck nudge or
 escalation, no API-stall retry. A listed role that shows the old dialog, and
 every unlisted role, is handled as before. The shipped list is empty. The
 compaction watchdog types nothing (no `/context` probe, no `/compact`, no nudge)
@@ -726,7 +727,9 @@ releases the role: it types `try again` and presses the send-now chord the pane
 shows, which ends the wait. A limit that cleared at its reset is left to Claude
 Code for the same grace. A release is read back after `NATIVE_RELEASE_CHECK_SEC`
 (default 60s) and repeated once if the banner is still up; then the watchdog logs
-`GAVE UP`, tells the orchestrator once, and types nothing more. The chord sends
+`GAVE UP`, tells the orchestrator once, and types nothing more. A limit that
+stands after a release starts a new episode with its own two releases, the first
+at least `NATIVE_EPISODE_GAP_SEC` (default 1800s) after the last one typed. The chord sends
 whatever is in the input box, so a role whose box holds a draft gets no key, and
 the `GAVE UP` message says so. A listed role idle at its prompt, off the banner,
 is released `NATIVE_USAGE_FALLBACK_SEC` (default 900s) after the limit cleared.
