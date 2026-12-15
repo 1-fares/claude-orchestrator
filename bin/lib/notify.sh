@@ -58,7 +58,7 @@
 #                            NOTIFY_SINK set and NOTIFY_STATE_DIR unset, ${NOTIFY_SINK}.state, so a
 #                            fixture never lands in the digest the daily cron pushes
 #   NOTIFY_MUTE_FILE         default $TEAM_DIR/health/maintenance-until; first line is an epoch
-#                            or a time with a full calendar date (`--mute` writes the epoch); a
+#                            or a time with a full calendar date (`--mute` writes the epoch), or @<epoch>; a
 #                            relative value ('+2 hours', 'tomorrow 08:00') is no mute
 #   NOTIFY_HOURS=0700-1900   NOTIFY_DAYS=1-5   NOTIFY_TZ=Europe/Zurich
 #   NOTIFY_ACTION_COOLDOWN_SEC=21600   NOTIFY_PAGE_REPEAT_SEC=1800
@@ -82,7 +82,8 @@
 #   RESOLVED RESOLVED-LOG-ONLY CLEARED UNQUEUED UNQUEUE-NOMATCH UNQUEUE-FAILED (notify_resolved);
 #   FLUSHED FLUSH-FAILED DIGEST-SENT DIGEST-FAILED DIGEST-EMPTY (notify_flush, notify_digest);
 #   PAGE-RETRY (notify_page_episode: the push failed, when the next attempt is due);
-#   PUSH-FAIL (a push that curl or the service refused), DIGEST-TRIMMED, LOCK-SKIPPED
+#   PUSH-FAIL (a push that curl or the service refused), DIGEST-TRIMMED, LOCK-SKIPPED,
+#   MUTE-REFUSED (the mute file holds a value that is no mute; once per write of the file)
 
 _nt_now()  { printf '%s' "${NOTIFY_NOW:-$(date +%s)}"; }
 _nt_ts()   { date -u -d "@$(_nt_now)" +%Y-%m-%dT%H:%M:%SZ; }
@@ -149,10 +150,10 @@ notify_mute_epoch() {
 }
 
 # NOTIFY_MUTE_DATED_RE (ERE, matched lower case): a full calendar date WITH the year (2026-01-30,
-# 12/08/2026, Dec 8 2026, 8 Dec 2026, `date` output such as Tue Dec 8 07:00:00 CET 2026). Such a
-# value resolves to the same instant at every read: GNU date anchors relative items to the stated
+# 12/08/2026, Dec 8 2026, 8 Dec 2026, `date` output such as Tue Dec 8 07:00:00 CET 2026, also with
+# a 12-hour clock, 07:00:00 AM CET, or a numeric zone, 07:00:00 +04) or @<epoch>. Such a value resolves to the same instant at every read: GNU date anchors relative items to the stated
 # date ('2026-01-30 tomorrow' is always 2026-01-31 00:00).
-NOTIFY_MUTE_DATED_RE='[0-9]{4}-[0-9]{1,2}-[0-9]{1,2}|[0-9]{1,2}/[0-9]{1,2}/[0-9]{4}|(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?[[:space:]]+[0-9]{1,2}(st|nd|rd|th)?,?[[:space:]]+([0-9:]+[[:space:]]+([a-z]+[[:space:]]+)?)?[0-9]{4}|[0-9]{1,2}(st|nd|rd|th)?[[:space:]]+(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?,?[[:space:]]+[0-9]{4}'
+NOTIFY_MUTE_DATED_RE='[0-9]{4}-[0-9]{1,2}-[0-9]{1,2}|[0-9]{1,2}/[0-9]{1,2}/[0-9]{4}|(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?[[:space:]]+[0-9]{1,2}(st|nd|rd|th)?,?[[:space:]]+([0-9:]+[[:space:]]+([ap]m[[:space:]]+)?(([a-z]+|[+-][0-9:]+)[[:space:]]+)?)?[0-9]{4}|[0-9]{1,2}(st|nd|rd|th)?[[:space:]]+(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?,?[[:space:]]+[0-9]{4}|^@[0-9]+[[:space:]]*$'
 # notify_mute_stored_epoch <value>: epoch seconds for a value READ BACK from the mute file; exit 1
 # when it is not an epoch or a dated time. Text with no full date ('+2 hours', 'tomorrow', '23:59')
 # would resolve again at every read and never end, so it is no mute. notify_muted and the
@@ -167,10 +168,21 @@ notify_mute_stored_epoch() {
 }
 
 notify_muted() {
-  local f="${NOTIFY_MUTE_FILE:-${TEAM_DIR:-.}/health/maintenance-until}" v
+  local f="${NOTIFY_MUTE_FILE:-${TEAM_DIR:-.}/health/maintenance-until}" raw v
   [ -f "$f" ] || return 1
-  v="$(notify_mute_stored_epoch "$(head -1 "$f" 2>/dev/null)")" || return 1
+  raw="$(head -1 "$f" 2>/dev/null)"
+  v="$(notify_mute_stored_epoch "$raw")" || { _nt_mute_refused "$f" "$raw"; return 1; }
   [ "$(_nt_now)" -lt "$v" ]
+}
+# _nt_mute_refused <file> <value>: log a value that is no mute, once per write of the mute file: the
+# state dir keeps the file time and the value that were logged last, for every process that checks.
+_nt_mute_refused() {
+  local stamp id
+  [ -n "$2" ] || return 0
+  stamp="$(_nt_dir)/mute-refused"; id="$(stat -c %Y "$1" 2>/dev/null) $2"
+  [ "$(cat "$stamp" 2>/dev/null)" = "$id" ] && return 0
+  mkdir -p "${stamp%/*}" 2>/dev/null; printf '%s\n' "$id" 2>/dev/null > "$stamp" || true
+  _nt_log "MUTE-REFUSED not an epoch or a time with a full date, nothing is muted :: $2"
 }
 
 _nt_in_hours() {

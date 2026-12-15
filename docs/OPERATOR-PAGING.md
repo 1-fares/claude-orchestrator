@@ -42,7 +42,8 @@ BAD-CLASS; the flush and digest steps log FLUSHED, FLUSH-FAILED, DIGEST-SENT,
 DIGEST-FAILED and DIGEST-EMPTY. A failed push adds a PUSH-FAIL line with curl's exit
 code and the HTTP status (curl runs with `-f`, so an HTTP 4xx or 5xx from ntfy is a
 failure, not a delivery). DIGEST-TRIMMED records info lines dropped at the digest cap, and
-LOCK-SKIPPED a queue or digest write made without its lock. A ping exists when the log says
+LOCK-SKIPPED a queue or digest write made without its lock, and MUTE-REFUSED a value in the
+mute file that is no mute. A ping exists when the log says
 SENT; QUEUED and DIGEST mean the policy accepted it and will deliver it on its own schedule.
 
 ## A push that fails
@@ -68,9 +69,10 @@ Before planned work an operator runs `bin/notify-operator.sh --mute '2026-09-07 
 (or writes the instant to `$TEAM_DIR/health/maintenance-until`). `--mute` takes an epoch or
 any `date -d` string, resolves it once and stores the epoch; a value that does not parse, or
 is not in the future, is refused with exit 2 and nothing is written. A value written to the file
-by hand is an epoch or a time with a full calendar date; a relative one (`+2 hours`, `tomorrow
-08:00`) would be resolved again at every read and never end, so it is no mute. Actions are dropped and
-logged MUTED (not queued, not delivered later); info still goes to the digest, which never
+by hand is an epoch (`@` before it is allowed) or a time with a full calendar date, `date` output
+included; a relative one (`+2 hours`, `tomorrow 08:00`) would be resolved again at every read and
+never end, so it is no mute. A value that is no mute is logged once, as MUTE-REFUSED. During a mute
+actions are dropped and logged MUTED (not queued, not delivered later); info still goes to the digest, which never
 pushes on its own; pages still go, prefixed. `--unmute` ends it early. A relaunch or reboot
 without a mute is the 07:31 row above.
 
