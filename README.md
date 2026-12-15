@@ -679,9 +679,9 @@ team's, so there is no give-up. On entry the operator gets one notice of class
 When the role's refusal names a reset further away than `USAGE_WALL_PAGE_SEC`
 (default 7200s) the retry cadence drops to `USAGE_WALL_PROBE_SEC` (default
 1800s), and only a reset at least `USAGE_WALL_MULTIDAY_SEC` (default 86400s)
-away pages the operator, once per wall. Once a role has stayed off the usage
-dialog for `USAGE_RECOVERED_CONFIRM_SEC` (default 600s; the retry path blips),
-the watchdog sends the **orchestrator** one wake-up nudge saying the outage may
+away pages the operator, once per wall; the page names the roles that had hit the
+limit when it was sent. Once a role has stayed off the usage dialog for
+`USAGE_RECOVERED_CONFIRM_SEC` (default 600s; the retry path blips), the watchdog sends the **orchestrator** one wake-up nudge saying the outage may
 be over (deduped per `USAGE_WAKE_DEDUPE_SEC`, default 3600s): workers resume
 their own aborted turns when usage returns, but an orchestrator that was idle at
 its prompt when the outage began has no turn to resume, and without the nudge a

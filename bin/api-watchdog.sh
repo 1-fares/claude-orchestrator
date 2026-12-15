@@ -916,8 +916,26 @@ scan_once() {
               # usage_wall_page_sec ahead. The stamp is still written only after a
               # delivered push (notify.sh), so a failed page is retried by the next
               # role that enters.
+              # The page names the roles that hit the limit; it does not say that the
+              # team is stopped (it once did while a single role was on the dialog and
+              # every other role kept working). A role counts when its wall marker
+              # holds the same kind and a reset still ahead (this role's was written
+              # just above). The page is sent once per wall, so it can only name the
+              # roles known when it is sent, and it says so.
+              _uw_roles=""; _uw_n=0
+              for _uw_f in "$health_dir"/*.usage-wall; do
+                [ -f "$_uw_f" ] || continue
+                _uw_k=""; _uw_r=0; read -r _uw_k _uw_r < "$_uw_f" 2>/dev/null || true
+                [ "$_uw_k" = "$_wkind" ] || continue
+                case "$_uw_r" in ''|*[!0-9]*) continue ;; esac
+                [ "$_uw_r" -gt "$nowts" ] || continue
+                _uw_roles="${_uw_roles:+$_uw_roles, }$(basename "$_uw_f" .usage-wall)"; _uw_n=$((_uw_n + 1))
+              done
+              [ "$_uw_n" -gt 0 ] || { _uw_roles="$name"; _uw_n=1; }
+              if [ "$_uw_n" = 1 ]; then _uw_who="When this page was sent, 1 role had hit this limit: $_uw_roles"
+              else _uw_who="When this page was sent, $_uw_n roles had hit this limit: $_uw_roles"; fi
               NOTIFY_PAGE_REPEAT_SEC=$(( 8 * 86400 )) \
-              notify_operator page "usage wall: $_wkind, resets $(iso "$_wreset")" "[orchestrator/${TEAM_RUN_ID:-legacy}] role '$name' hit the $_wkind limit; it does not clear until $(iso "$_wreset") (~${_whrs}h). The team is stopped until you switch account with /login. Probing every $((usage_wall_probe_sec / 60))m in case you do."
+              notify_operator page "usage wall: $_wkind, resets $(iso "$_wreset")" "[orchestrator/${TEAM_RUN_ID:-legacy}] role '$name' hit the $_wkind limit; it does not clear until $(iso "$_wreset") (~${_whrs}h). $_uw_who. The roles not listed had not hit it then; a role stops if it hits the limit before the reset time. This page is sent once per limit, so roles that hit it later are not listed here. The limit ends at the reset time, earlier if the account usage is reset, or when you switch account with /login. Probing every $((usage_wall_probe_sec / 60))m in case you do."
               status_hook usage-wall "$name" "hit the $_wkind limit; no reset before $(iso "$_wreset"), operator /login needed"
             else
               notify "🟠 [orchestrator/${TEAM_RUN_ID:-legacy}] role '$name' hit the usage limit; auto-retrying every ${usage_retry_sec}s until usage returns"
