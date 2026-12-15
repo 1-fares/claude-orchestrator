@@ -129,7 +129,8 @@ refuses a worker's progress line to the orchestrator.
 **Role launch and context.** The role file in the system prompt, per-role `.env`,
 `.args` and MCP server set (`bin/lib/role-launch.sh`); each role in its own systemd
 user scope under Claude Code's command memory cap (`bin/role-cap-exec.sh`,
-`config/memory-cap.conf`); clear and re-brief at the next dispatch
+`config/memory-cap.conf`); clear and re-brief at the next dispatch, or by the
+compaction watchdog when a worker stays idle at a unit boundary
 (`bin/dispatch.sh`, `bin/lib/boundary.sh`, `bin/role-digest.sh`). README "Role
 launch", "Clear at the next dispatch" and "Safety and unattended running".
 

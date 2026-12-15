@@ -269,10 +269,6 @@ scoped for single-user/local/trusted use; A2A targets cross-org networked agents
 
 Not built when those were added (STATUS.md "Role launch and context"):
 
-- **Idle clear.** The compaction watchdog compacts an idle worker; at a unit boundary
-  (`bin/lib/boundary.sh`) it could clear and re-brief it instead, after it has been idle for a
-  while, and drive the clear from the daemon rather than from the orchestrator's own
-  `bin/dispatch.sh` call.
 - **Memory cap explain line.** A Bash result whose command the kernel killed at the role's cap
   says nothing about the cap; a PostToolUse hook that compares the cap's `memory.events`
   `oom_kill` before and after the command could add one line saying so.

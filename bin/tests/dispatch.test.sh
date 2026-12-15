@@ -8,7 +8,8 @@
 # until the role has started it. The idle wait: an idle failure that clears within DISPATCH_IDLE_WAIT_S leads to the
 # clear, one that persists to the bus; a busy pane and any other failure go to the bus without a sleep (a stand-in
 # boundary plays a sequence, a stand-in sleep records). A bus line over 400 characters goes whole into a file under
-# $TEAM_DIR/dispatch-text/ that a shorter line names. --idle (a clear with no unit handed out): its exit codes.
+# $TEAM_DIR/dispatch-text/ that a shorter line names. --idle (the idle clear of bin/compaction-watchdog.sh): its exit
+# codes, and one pass of the watchdog's idle_clear_try with the real dispatch.sh on the scratch server.
 # Real tmux on a private scratch server with bin/tests/lib/fake-cc-pane.py as the role's pane (it draws the input box
 # as Claude Code does and logs what is submitted); the transcript, session file, bus status, bus log and ledger are
 # fixtures; the bus send is a recording stub. No Claude, no bus, no live team.
@@ -351,6 +352,14 @@ o="$(I)"; rc=$?; wait "$!"
 newpane; o="$(I --rebrief-only)"; rc=$?
 [ "$rc" = 0 ] && [ "$(wc -l < "$T/impl1.log")" = 1 ] && grep -q '^You were cleared .*No unit is handed out here' "$T/impl1.log" && ok "--rebrief-only: the re-brief alone" || bad "idle rebrief-only" "rc=$rc $o"
 o="$(I --unit U7)"; r1=$?; o="$(bash "$repo/bin/dispatch.sh" impl1 - 2>&1)"; r2=$?; [ "$r1$r2" = 22 ] && ok "--idle with a unit, or - as a brief: rc 2" || bad "idle usage" "$r1 $r2"
+newpane; mkdir -p "$T/home/.claude"; ln -sfn "$T/sessions" "$T/home/.claude/sessions"; ln -sfn "$T/projects" "$T/home/.claude/projects"
+wd() { env HOME="$T/home" COMPACT_TEST_SOURCE=1 COMPACT_SOCKET="$SOCK" COMPACT_SESSION="$SES" COMPACT_LOG="$T/wd.log" COMPACT_BUS_SINK="$T/wd.bus" NOTIFY_SINK=/dev/null \
+  WATCH_ALERT_SINK=/dev/null bash -c '. "$0/bin/compaction-watchdog.sh" >/dev/null; idle_clear_try "$@"' "$repo" "$@" 2>&1; }
+o="$(wd impl1 "$SES:impl1" 300 85)"; rc=$?
+[ "$rc" = 0 ] && [ ! -s "$T/impl1.log" ] && grep -q 'IDLE-CLEAR wait: at a unit boundary at 85%, idle 300s of 1200s' "$T/wd.log" && ok "the watchdog with the real dispatch.sh, idle 300 s: waits, nothing typed" || bad "wd wait" "rc=$rc $o $(cat "$T/wd.log")"
+o="$(wd impl1 "$SES:impl1" 1300 85)"; rc=$?
+[ "$rc" = 0 ] && [ "$(head -1 "$T/impl1.log")" = /clear ] && [ "$(wc -l < "$T/impl1.log")" = 2 ] && grep -q 'IDLE-CLEAR: context 85%, idle 1300s: cleared and re-briefed instead of compacted' "$T/wd.log" &&
+  [ ! -s "$T/team/health/clear-rebrief-pending-impl1" ] && ok "idle 1300 s: /clear and the re-brief typed, no marker left" || bad "wd clear" "rc=$rc $o $(cat "$T/wd.log")"
 
 echo "dispatch.test: $n checks, $([ "$fail" = 0 ] && echo all passed || echo FAILURES)"
 exit "$fail"

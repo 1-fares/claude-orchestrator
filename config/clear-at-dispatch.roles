@@ -1,4 +1,5 @@
-# clear-at-dispatch.roles: the roles bin/dispatch.sh may clear and re-brief at a unit boundary (bin/lib/boundary.sh).
+# clear-at-dispatch.roles: the roles bin/dispatch.sh may clear and re-brief at a unit boundary (bin/lib/boundary.sh),
+# at a dispatch or, from bin/compaction-watchdog.sh, when they stay idle with a large context.
 # One role (bus name) per line. A role not listed always gets its brief as a bus line. The orchestrator is never
 # cleared by this path, whatever this file says. A deployment puts its own copy in $DEPLOY_DIR (default local/) inside
 # the clone; that copy wins over this one.

@@ -794,7 +794,8 @@ The clear is driven synchronously by `dispatch.sh` with the observed typing of
 submit). If `/clear` cannot be typed, nothing happened and the bus line goes out. If
 `/clear` went in and the re-brief did not, the script says so and exits 1;
 `--rebrief-only` types the re-brief alone. Every path is a line in
-`$TEAM_DIR/dispatch.log`.
+`$TEAM_DIR/dispatch.log`. The compaction watchdog uses the same script to clear a worker that
+stays idle at a boundary (`--idle`, next section).
 
 ### Context cost control (compaction-watchdog)
 
@@ -830,6 +831,13 @@ when its model record (`$TEAM_DIR/models/<role>`) names the top tier's model:
   `/compact <focus instructions>` as a backstop. By then auto-compact is
   imminent anyway, so a controlled forced compaction is the safer of two
   certainties.
+
+A top-tier worker listed in `clear-at-dispatch.roles` that is over a threshold while idle
+at a unit boundary (see "Clear at the next dispatch") is neither nudged nor compacted: once
+it has been idle for `COMPACT_CLEAR_IDLE_SEC` (default 1200) the watchdog has
+`bin/dispatch.sh <role> --idle` clear it and type a re-brief that names its digest and
+hands out no unit. A re-brief that does not go in is retried each cycle for up to an
+hour. `COMPACT_CLEAR_IDLE=0` turns this off.
 
 The orchestrator re-reads its ledger/state after compaction, so no working
 knowledge is lost. The daemon makes no Claude API call, so it cannot itself be

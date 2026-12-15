@@ -246,8 +246,8 @@ Detail for each entry: the README section named, a doc, or the script header.
   types nothing into a role on `config/usage-native.roles` while Claude Code's
   own usage wait runs; README "API rate-limit resilience"),
   `bin/compaction-watchdog.sh` (early
-  compaction; README "Context cost control"), `bin/tmux-watchdog.sh` (crash
-  detection, daemon restarts; README "Crash recovery"),
+  compaction, or a clear at a unit boundary; README "Context cost control"),
+  `bin/tmux-watchdog.sh` (crash detection, daemon restarts; README "Crash recovery"),
   `bin/permission-mode-watchdog.sh` (holds the launch permission mode; README
   "Safety and unattended running"), `bin/host-ram-watchdog.sh` and
   `bin/disk-tmp-watchdog.sh` (host guards; the latter runs
