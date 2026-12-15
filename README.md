@@ -814,7 +814,7 @@ path.
 A handoff note is `$TEAM_DIR/handoff/<unit>.md`, written by the role when it stops work on a
 unit it still holds (state, next step, what it waits for, worktree and branch). It is current
 while the role has made no later tool call that names the unit; reads, status lines, bus
-messages and ledger edits do not age it (a command line that also does something else does).
+messages, ledger edits and other units' notes do not age it (a command line that also does something else does).
 Roles nearly always hold a unit that waits for a
 review, CI or an answer, so without the notes few dispatches would clear. When notes are
 missing, the bus line names the units and asks for them, and the next dispatch can clear. The

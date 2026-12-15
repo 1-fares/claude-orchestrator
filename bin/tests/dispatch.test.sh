@@ -151,6 +151,12 @@ done <<'REPORT'
 cd /w && /e/bin/status-line.sh 'U9: pushed; waits for review && CI' 2>&1
 $ORCH_HOME/bin/status-line.sh "U9: pushed (2 files)"; python3 /e/bin/bus-send.py --to orchestrator \<NL> --text "done: U9"
 REPORT
+o="$(aged Write "{\"file_path\": \"$T/team/handoff/U7.md\", \"content\": \"state: waits for U9\"}")"
+[[ "$o" != *"fail ledger"* ]] && ok "the note of another unit that names this one does not age its note" || bad "another unit's note counted as work" "$o"
+for f in "$T/team/handoff/../U7.md" "$T/wt/handoff/U7.md"; do
+  o="$(aged Write "{\"file_path\": \"$f\", \"content\": \"state: waits for U9\"}")"
+  [[ "$o" == *"U9 (in-progress, note older than your work on it at "* ]] && ok "a file that is no note of the run ages it: ${f#"$T"/}" || bad "not counted as work: $f" "$o"
+done
 o="$(python3 "$repo/bin/lib/role_state.py" check --role impl2 --team-dir "$T/team" --jsonl "$T/no-such.jsonl" --messages "$T/messages.log" 2>&1)"
 [[ "$o" == *"fail ledger: 1 unit(s) owned and not finished, with no current handoff note: U9 (in-progress, note age unknown, transcript unreadable)"* ]] &&
   ok "a transcript that cannot be read: the note does not count" || bad "unreadable transcript" "$o"
