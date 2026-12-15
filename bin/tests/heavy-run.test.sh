@@ -14,6 +14,7 @@
 #   11: the role name in reports. 12: the run dir found without TEAM_DIR, and the config file chosen, in a copy of
 #   the clone. 13: the queue file: a lone waiter leaves no line when admitted or when it gives up; a line of the run
 #   that holds a slot (pid and start time) does not hold a later run back; an empty queue file means no waiters.
+#   14: a waiter ended by TERM or HUP leaves the queue, also when the admission lock is busy or a second TERM comes.
 # Host memory, load and bands come from files and a stub (HEAVY_RUN_MEMINFO, HEAVY_RUN_LOADAVG, HEAVY_RUN_BAND_GATE),
 # reports go to a file (HEAVY_RUN_REPORT_CMD), so nothing depends on the real host. Scratch in one directory made for
 # this run and removed at exit, so two runs do not disturb each other. Every signal goes to a process this test started
@@ -531,6 +532,29 @@ ck "13e. an empty queue file reads as no waiters" \
    "$(wc -c < "$T/locks/heavy-run.queue") $("$HR" --status | grep -c '^waiting: 0$')" "0 1"
 wait "$rh"
 ck "the slot is free at the end of 13" "$("$HR" --status | tail -1)" "slot: free"
+
+echo "14. a waiter stopped by a signal leaves the queue, also when the admission lock is busy"
+mkconf 1 0 off; mem 9000; lo 0.50
+qlines() { grep -c " label=$1\$" "$T/locks/heavy-run.queue"; }   # the queue lines of a label
+"$HR" --label H14 -- $(job h14 60) 2>/dev/null & rh=$!; mine+=("$rh")
+waitfor "[ -s $T/h14.t ]"
+HEAVY_RUN_POLL_S=2 "$HR" --label POLL14 -- true 2>/dev/null & rq=$!; mine+=("$rq")
+waitfor "[ \"\$(qlines POLL14)\" = 1 ]"; sleep 0.4
+( flock 9; sleep 3 ) 9>>"$T/locks/heavy-run.admit" & rl=$!; sleep 0.2
+kill -TERM "$rq"; sleep 0.5; kill -TERM "$rq"; wait "$rq" 2>/dev/null; rcq=$?; wait "$rl"
+ck "14a. two TERMs between two attempts, another run holding the admission lock meanwhile: exit 143, no queue line" \
+   "$rcq $(qlines POLL14)" "143 0"
+"$HR" --label HUP14 -- true 2>/dev/null & rq=$!; mine+=("$rq")
+waitfor "[ \"\$(qlines HUP14)\" = 1 ]"; kill -HUP "$rq"; wait "$rq" 2>/dev/null; rcq=$?
+ck "14b. HUP: exit 129, no queue line" "$rcq $(qlines HUP14)" "129 0"
+kill -TERM "$rh"; wait "$rh" 2>/dev/null
+printf '#!/usr/bin/env bash\n: > %s/asked; sleep 0.5; exit 1\n' "$T" > "$T/slowband.sh"; chmod +x "$T/slowband.sh"
+HEAVY_RUN_BAND_GATE="$T/slowband.sh" "$HR" --label ADM14 -- true 2>/dev/null & rq=$!; mine+=("$rq")
+waitfor "[ \"\$(qlines ADM14)\" = 1 ]"; rm -f "$T/asked"; waitfor "[ -e $T/asked ]"
+t0=$(now); kill -TERM "$rq"; wait "$rq" 2>/dev/null; rcq=$?
+ck "14c. TERM during its own admission (the band gate is asked under the lock): out within 3 s, no queue line" \
+   "$rcq $(python3 -c "print($(now) - $t0 < 3)") $(qlines ADM14)" "143 True 0"
+ck "the slot is free at the end of 14" "$("$HR" --status | tail -1)" "slot: free"
 
 printf '\nheavy-run: %d checks, %s\n' "$n" "$([ "$fail" = 0 ] && echo 'all ok' || echo 'FAILURES above')"
 exit "$fail"

@@ -227,10 +227,17 @@ c100 "$HEAVY_EXTRA_MAX_LOAD"; maxload100=$C100
 queued=""
 q_leave() {
   [ -n "$queued" ] || return 0
+  [ -z "$afd" ] || { exec {afd}>&-; afd=""; }   # ended during its own admission: a second lock would wait for this one
   local x; exec {x}>>"$ADMIT" && flock -w 5 "$x" && { q_scan; q_put ""; }; queued=""
 }
 trap 'q_leave' EXIT
-trap 'exit 143' TERM; trap 'exit 130' INT; trap 'exit 129' HUP
+# Until the command runs, TERM, INT and HUP are only noted, and end this script at the next stop_if_signalled, so a
+# second one does not cut the cleanup short. The trap must not exit or do the work itself: bash runs it inside the
+# waiting loop's `read -t`, and a command substitution in that trap, or in the EXIT trap after it, jumps back into the
+# interrupted read once its timeout has passed (seen with bash 5.3: the script waits on, or crashes).
+esig="" ecode=""
+trap 'esig=TERM ecode=143' TERM; trap 'esig=INT ecode=130' INT; trap 'esig=HUP ecode=129' HUP
+stop_if_signalled() { [ -z "$esig" ] || exit "$ecode"; }
 mkdir -p "$LDIR" || { echo "heavy-run: cannot create $LDIR" >&2; exit 1; }
 exec {zfd}<> <(:)   # a pipe nobody writes: `read -t` on it is a sleep without a fork, ended early by a trapped signal
 said="" slot="" MEM="" LOAD="" wstate="" BAND=""
@@ -288,6 +295,7 @@ while :; do
       fi
     fi
   fi
+  stop_if_signalled
   if [ -z "$why" ]; then   # admitted: the slot is ours; leave the queue while the admission lock is still held
     since=$(date -u +%FT%TZ); since_s=$EPOCHSECONDS
     sdir "$slot"; SDIR="$SD"; held=$(ident "/proc/$$/fd/$fd")
@@ -306,8 +314,9 @@ while :; do
   [ "$cls" = "$said" ] || { echo "heavy-run: waiting, $why; up to ${max_wait}s" >&2; said="$cls"; }
   [ "${EPOCHREALTIME//[!0-9]/}" -lt "$deadline_us" ] || { report "$rwhy"; exit 75; }
   read -r -t "$POLL" -u "$zfd" _
+  stop_if_signalled
 done
-trap - EXIT TERM INT HUP
+trap - EXIT
 # guard: the slot is the directory $SDIR. If it was removed or replaced while we hold the old one, the next run would
 # lock the new one beside us, so lock the new one too (or, if another run got it first, say so: two runs overlap).
 overlap_said=""
@@ -360,6 +369,7 @@ fi
 dk="${HEAVY_RUN_DOCKER:-docker}"; cbefore="" ccheck=""
 if command -v "$dk" >/dev/null 2>&1; then cbefore="$(closefds; timeout 10 "$dk" ps -q --no-trunc 2>/dev/null)" && ccheck=1; fi
 
+stop_if_signalled
 # The watcher shares the slot fd and keeps it while any process of the command's session lives; when this script
 # ends (KILL included: its pipe closes) it ends the session. So the slot is free only when the whole tree is gone.
 # It must answer "ready" before the command starts: a watcher that did not start would leave a KILL of this script
@@ -369,6 +379,7 @@ exec {apfd}<> <(:)   # an anonymous pipe, read+write: the watcher's answers ("re
 exec {wfd}> >(exec python3 "$repo/bin/lib/heavy_run_watch.py" >&"$apfd" 2>>"${HEAVY_RUN_WATCH_LOG:-/dev/null}")
 wpid=$!
 ack=""; read -r -t "${HEAVY_RUN_WATCH_READY_S:-10}" -u "$apfd" ack
+stop_if_signalled
 if [ "$ack" != ready ]; then
   msg="the slot watcher (bin/lib/heavy_run_watch.py) did not start (got '${ack}'); without it a killed run would free the slot while its processes run"
   : > "$SDIR/holder"; max_wait=0; report "$msg"; exit 70
@@ -383,6 +394,7 @@ child=$!
 sid=""; read -r -t 10 -u "$apfd" sid   # the watcher echoes "sid N" once it has the session
 sid="${sid#sid }"; case "$sid" in ''|*[!0-9]*) sid="$child" ;; esac
 trap 'kill -TERM -- -"$sid" 2>/dev/null' TERM INT HUP
+[ -z "$esig" ] || kill -TERM -- -"$sid" 2>/dev/null   # one that came while the command was being started
 alive() { local s; { read -r s < "/proc/$1/stat"; } 2>/dev/null || return 1; s="${s##*) }"; [ "${s%% *}" != Z ]; }
 warned=""
 # Liveness every 0.2 s (builtins only: no fork), so the slot is free at most about 0.2 s after the command ends; the
