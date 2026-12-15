@@ -27,6 +27,18 @@ run "$TD/short.md"; [ "$rc" = 0 ] && ok "150-line .md passes" || bad "short .md 
 cp "$TD/long.md" "$TD/with space.md"
 run "$TD/with space.md"; [ "$rc" = 2 ] && ok "300-line file with a space in its path refused" || bad "path with a space not judged (rc $rc)"
 
+echo "a range needs a limit: an offset alone reads on to the end of the file"
+range() { # range <rc wanted> <more tool_input fields> <label>: a Read of the 300-line file
+  printf '{"tool_name":"Read","tool_input":{"file_path":"%s",%s},"cwd":"%s"}' "$TD/long.md" "$2" "$TD" | bash "$GATE" 2>"$TD/err"; rc=$?
+  [ "$rc" = "$1" ] && ok "$3" || bad "$3 (rc $rc): $(cat "$TD/err")"; }
+range 2 '"offset":1' "offset 1 without a limit: refused"
+range 2 '"offset":100' "offset 100 leaves 201 lines: refused"
+range 0 '"offset":101' "offset 101 leaves 200 lines: passes"
+range 0 '"offset":400' "an offset past the end passes"
+range 2 '"offset":1,"limit":null' "a null limit is no limit: refused"
+range 0 '"offset":1,"limit":150' "offset and limit pass"
+range 0 '"limit":150' "a limit alone passes"
+
 # fakepy <dir> <rc> <glob>: a python3 that exits <rc> with no output when its arguments match <glob>, else the real one
 fakepy() { mkdir -p "$1"; printf '#!/usr/bin/env bash\ncase "$*" in %s) exit %s ;; esac\nexec %q "$@"\n' "$3" "$2" "$(command -v python3)" > "$1/python3"; chmod +x "$1/python3"; }
 echo "a field read that fails refuses, it never allows (bin/lib/hook-py.sh)"
