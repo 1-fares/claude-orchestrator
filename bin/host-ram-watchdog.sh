@@ -62,8 +62,9 @@ fi
 _HRW_PIDF="${HRW_PIDFILE:-${TEAM_DIR:-.}/host-ram-watchdog.pid}"
 echo $$ > "$_HRW_PIDF" 2>/dev/null || true
 # Reap the backgrounded sleep child on signal so the flock frees at once and a plain
-# TERM exits immediately.
-_hrw_cleanup() { rm -f "$_HRW_PIDF" 2>/dev/null; pkill -P $$ 2>/dev/null || true; }
+# TERM exits immediately. TERM and INT are ignored first: a second one would run the
+# `exit 0` trap inside the cleanup and leave the pidfile.
+_hrw_cleanup() { trap '' TERM INT; rm -f "$_HRW_PIDF" 2>/dev/null; pkill -P $$ 2>/dev/null || true; }
 trap _hrw_cleanup EXIT
 trap 'exit 0' TERM INT
 _hrw_sleep() { sleep "$1" 203>&- & wait "$!" 2>/dev/null; }

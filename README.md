@@ -949,7 +949,9 @@ chrome-supervisor, tmux-watchdog, permission-mode-watchdog, and ALL resource wat
 host-ram / disk-tmp) *and each one's backgrounded `sleep` child*, which
 inherits the per-`TEAM_DIR` flock fd. Reaping the child (via `pkill -P`) frees
 the singleton lock immediately, so a resume's fresh daemon wins the lock instead
-of exiting-at-birth beside a surviving old instance. The compaction-watchdog
+of exiting-at-birth beside a surviving old instance. A watchdog's own exit
+cleanup ignores a second TERM, so its pidfile is removed also when it is
+signalled twice (`timeout` does that). The compaction-watchdog
 spawner also reaps before it spawns (`_reap_prior_daemon` in `team-spawn.sh`);
 the other spawners start nothing while their daemon is alive, and every daemon
 re-executes itself when its code changes (self-reload, above), so a restart
