@@ -78,7 +78,9 @@ The daemon traps TERM/INT and reaps that child on exit, but bash runs the trap
 only after the foreground `sleep` returns, so `kill -TERM <pid>` alone holds
 `$TEAM_DIR/compaction-watchdog.lock` for up to INTERVAL seconds
 (`COMPACT_CHECK_INTERVAL`, default 180). To free it at once, also end that
-child: `kill -TERM <pid>; pkill -TERM -P <pid> sleep`. A bare `kill -9` (no
+child: `kill -TERM <pid>; pkill -TERM -P <pid> sleep` (in a session with
+`bin/hooks/gate-team-kill.sh`, which refuses `pkill`: find the child with
+`ps -o pid= --ppid <pid>` and `kill` both by number). A bare `kill -9` (no
 trap) leaves an orphaned `sleep` holding the lock for the same time; `fuser`
 the lock file and kill the holder before relaunching if that happens.
 

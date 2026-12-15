@@ -34,6 +34,7 @@ names, in the same change. A check left measuring the old rule reports breaches 
 | No private data in a push | Gate | git hook `bin/hooks/pre-push` (installed per clone, see Hook wiring): `bin/privacy-scan.sh` over every commit the destination does not have yet (content, file names, message, and author and committer name and address) and every annotated tag object it lacks (message, tagger), then a refusal if a pushed ref moved while it ran. "Does not have" is read from the destination itself (`git ls-remote <url>` plus the remote sha git passes), not from remote-tracking refs; a destination that cannot be listed refuses the push. `git show` is forced to a prefixed text diff with the message (`--text`, no textconv or external diff, no color, medium format, UTF-8), so binary files are scanned as text too: an image whose bytes happen to match a pattern blocks the push, and there is no binary exemption. A commit reviewed and accepted is listed by full id in `config/privacy-known-history.txt`, which skips its content scan, not its identity scan. A deny-list line that does not compile stops the scan | `bin/tests/privacy-scan.test.sh` (sections "pre-push", "deny line validation", "allowlist anchoring") | push refused |
 | Whole-file reads over 200 lines in the engine tree | Gate | `bin/hooks/gate-read-size.sh` | `bin/tests/gate-read-size-binary.test.sh` | read refused |
 | No `rm`, `unlink`, `xargs rm` or `find -delete` with a wildcard or a variable in the path | Gate | `bin/hooks/gate-rm-glob-var.sh` (PreToolUse Bash), rule in `bin/lib/gate_rm_glob_var.py`: the path must be literal, through wrappers (with their options and values: `sudo -u x`, `timeout -s KILL 5`, `flock <file>`, `env -u X`, `env -S`, `flock -c`), `bash -c`, `eval`, `$(...)`, a command continued over lines with a backslash, a heredoc a shell reads, and inline interpreter code. Known gaps, all requiring the command to be written to evade rather than carelessly: a script written then run, a command name the guard cannot resolve (`$R -f /tmp/*`, `$(which rm)`), substitutions nested more than four deep, code read from a file | `bin/tests/gate-rm-glob-var.test.sh` (91 rows: 65 must be refused, 26 must pass) | command refused, the message names the move-aside alternative |
+| No Bash command stops the running team | Gate | `bin/hooks/gate-team-kill.sh` (PreToolUse Bash), rule in `bin/lib/gate_team_kill.py`: `kill` passes only with literal pids outside the process tree of the team's tmux server, `tmux kill-*` only with `-L` or `-S` naming another socket; `pkill`, `killall`, `fuser -k`, a process group, a variable or substitution as the target, and a kill inside text a shell runs later are refused. Limits: "The team kill guard" below | `bin/tests/gate-team-kill.test.sh` (154 checks) | command refused, the message names the form to use; a missing or crashing check refuses too. `TEAM_KILL_ALLOW_OVERRIDE=1` in the session's own environment, set by the operator, turns it off for that session |
 | Heavy commands (test suites, headless browsers, image builds) start only through the heavy-run queue, which admits a run when the host has room | Gate | `bin/hooks/gate-heavy-run.sh` (PreToolUse Bash), rule in `bin/lib/gate_heavy_run.py`: a command holding a word of the `heavy:` list of `config/heavy-runs.conf` (`$DEPLOY_DIR/heavy-runs.conf` first) anywhere (quotes, substitutions, `bash -c`, `eval`, heredocs a shell reads, wrappers, functions, continuations) is refused unless each statement holding one is one `bin/heavy-run.sh` call or one read-only tool use; a program word formed at run time is refused. `bin/heavy-run.sh` admits a run when a slot is free (`HEAVY_SLOTS`), no earlier waiter is queued, MemAvailable is above `HEAVY_MIN_AVAIL_MB` plus `HEAVY_RUN_RESERVE_MB` per held slot, the 1-minute load is within `HEAVY_EXTRA_MAX_LOAD` when a slot is held, and `bin/gates/heavy-work-gate.sh` passes; `bin/lib/heavy_run_watch.py` keeps the slot until the command's whole session is gone. Known gaps: a heavy tool started from a script on disk, or from a file the command writes and a shell reads by redirection (`sh < f`, `make`) | `bin/tests/gate-heavy-run.test.sh` (398 checks), `bin/tests/heavy-run.test.sh` (110 checks) | command refused, the message names `$ORCH_HOME/bin/heavy-run.sh --label '<what>' -- <command>`; a run not admitted within `HEAVY_MAX_WAIT_S` exits 75 with one bus line to the orchestrator; a long hold is reported once and never stopped; a missing or crashing lib fails open (one line in `health/heavy-run-gate.log`), a stopped one refuses |
 | A team role does not end its turn with its bus reader unarmed or its listener dead | Gate | Stop hook `bin/hooks/stop-bus-reader.sh`; a deliberate disconnect is marked with `<name>.disconnected` in the bus-inbox directory (hook header) | `bin/tests/stop-bus-reader.test.sh` | turn end blocked once, the command to run named |
 | Progress goes to a status file; only done, question, blocked and answer lines, alarms and incoming work wake the orchestrator | Gate | `bin/hooks/gate-bus-send.sh` (PreToolUse Bash, user level; rule in `bin/lib/gate_bus_send.py`): a role other than the orchestrator may not send a bus line to the orchestrator (or `--all`) whose text starts with `status`, `started`, `ack`, `release` or `grant`; `status: <role> ready` and `status: <role> BORN-CORRUPT` pass. The refusal names `bin/status-line.sh`, which writes `$TEAM_DIR/status/<role>.log`; `bin/team-status.sh` shows the newest line per role. An accident guard: a script written then run, `eval` or a text built at run time is not seen | `bin/tests/gate-bus-send.test.sh` | send refused, the helper named |
@@ -82,6 +83,29 @@ missing field, not a parsing problem. Add the field.
    mechanism in parentheses.
 4. A rule that cannot be gated or checked is written as UNENFORCED with an owner and a date.
 
+## The team kill guard
+
+`bin/hooks/gate-team-kill.sh` reads the text of a Bash command and refuses a kill that the text does not show to be
+harmless. It does not expand variables or predict which processes a pattern matches: what it cannot read, it refuses.
+So it also refuses harmless commands: `kill "$PID"` and `kill -0 "$PID"`, a `pkill` that would match nothing, `bash -c`
+or `ssh` with a kill in its argument, `trap 'kill ...' EXIT`. Find the pid first, then call `kill` with the number. The
+team's process tree is the tmux server on the team's socket (`$TEAM_TMUX`, default from `bin/team-env.sh`), its
+ancestors and all its descendants; a background task of a role's own session is among them and is stopped with the
+TaskStop tool. With no server on that socket there is no tree, and any literal pid but 0 and 1 passes.
+
+What it does not catch:
+
+- a script on disk, and a program whose own job is to stop things (`bin/panic.sh`, `make stop`);
+- code in another language (`python3 -c`, or a heredoc that python3 reads), and a command name put together at run time
+  with no kill word in the text (`ki${x}ll`, `/bin/k?ll`);
+- a kill written to a file that a later command or shell runs (a heredoc or an `echo` that writes the file and a shell in
+  the same command are refused);
+- ways to end the team other than a kill: stopping its systemd unit or login session, a reboot, `tmux respawn-pane -k`;
+- team daemons that run outside the tmux server's tree (the watchdogs): a literal pid of one passes.
+
+It stops accidents, not intent. It does not replace a wrapper around the tmux binary at the level of the operating
+system, or a watchdog that restarts the team after it died.
+
 ## Hook wiring (see `docs/STANDING-RULES.md` for the JSON)
 
 - PreToolUse on the connector send tools: `gate-outbound-draft.sh`, then `gate-outbound-reply.sh`
@@ -92,6 +116,9 @@ missing field, not a parsing problem. Add the field.
   `tool-cap-swap.sh` and `gate-bus-send.sh` on the same matcher, at user level.
 - PreToolUse `Bash`: `gate-heavy-run.sh`, beside `gate-rm-glob-var.sh`. It reads every Bash command (no text
   pre-filter, about 60 ms per call). Wire it at user level too, or a sub-agent's heavy command is ungated.
+- PreToolUse `Bash`: `gate-team-kill.sh`, at user level, with a hook timeout above its own limit of 8 s. The script
+  refuses when its check fails, but a missing script or a hook timeout lets the command through unless the hook entry
+  also has `"onFailure": "block"` (Claude Code 2.1.295 or later), which then blocks every Bash call until it is repaired.
 - SessionStart, UserPromptSubmit: `standing-rules.sh`.
 - Stop: `stop-bus-reader.sh` (`docs/BUS-INBOX.md`).
 - `hooks-common.sh` is not a hook: the hooks above source it.

@@ -872,7 +872,8 @@ units, to the orchestrator when they change; and tool
 gates in [`bin/hooks/`](./bin/hooks) that refuse a whole-file read over 200 lines, a long
 outbound message without a logged draft pass, or a thinking-model subagent past its daily
 cap, and that write the subagent call log themselves. The same directory holds the gate on
-`rm` with a glob or a variable in the path, the outbound-reply gate and its send recorder,
+`rm` with a glob or a variable in the path, the gate on a kill that could stop the running team
+(`gate-team-kill.sh`), the outbound-reply gate and its send recorder,
 a Stop hook that keeps a role from ending its turn with its bus reader unarmed, and the git
 `pre-push` privacy scan. Which hook goes on which event: [`docs/ENFORCEMENT.md`](./docs/ENFORCEMENT.md).
 
