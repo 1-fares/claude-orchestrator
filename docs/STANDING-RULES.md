@@ -41,30 +41,30 @@ Settings example (project `.claude/settings.json`):
 
 ```json
 {"hooks": {
-  "SessionStart": [{"hooks": [{"type": "command", "command": "$CLAUDE_PROJECT_DIR/bin/hooks/standing-rules.sh", "timeout": 10}]}],
-  "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "$CLAUDE_PROJECT_DIR/bin/hooks/standing-rules.sh", "timeout": 10}]}],
+  "SessionStart": [{"hooks": [{"type": "command", "command": "\"$CLAUDE_PROJECT_DIR/bin/hooks/standing-rules.sh\"", "timeout": 10}]}],
+  "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "\"$CLAUDE_PROJECT_DIR/bin/hooks/standing-rules.sh\"", "timeout": 10}]}],
   "PreToolUse": [
-    {"matcher": "Read", "hooks": [{"type": "command", "command": "$CLAUDE_PROJECT_DIR/bin/hooks/gate-read-size.sh"}]},
-    {"matcher": "Agent", "hooks": [{"type": "command", "command": "$CLAUDE_PROJECT_DIR/bin/hooks/fable-call-log.sh"}]},
-    {"matcher": "Bash", "hooks": [{"type": "command", "command": "$CLAUDE_PROJECT_DIR/bin/hooks/gate-rm-glob-var.sh"},
-                                  {"type": "command", "command": "$HOME/<engine>/bin/hooks/tool-cap-swap.sh", "timeout": 10},
-                                  {"type": "command", "command": "$HOME/<engine>/bin/hooks/tool-cap-explain.sh pre", "timeout": 10},
-                                  {"type": "command", "command": "$HOME/<engine>/bin/hooks/gate-bus-send.sh", "timeout": 10},
-                                  {"type": "command", "command": "$HOME/<engine>/bin/hooks/gate-team-kill.sh", "timeout": 15}]},
-    {"matcher": "Bash", "hooks": [{"type": "command", "command": "$CLAUDE_PROJECT_DIR/bin/hooks/gate-heavy-run.sh"}]},
-    {"matcher": "mcp__<connector>__(teams_chat_send|teams_channel_send|mail_send)", "hooks": [{"type": "command", "command": "$CLAUDE_PROJECT_DIR/bin/hooks/gate-outbound-draft.sh"}]},
-    {"matcher": "mcp__<connector>__(teams_chat_send|teams_chat_reply|teams_channel_send|teams_channel_reply|mail_send|mail_reply|mail_forward)", "hooks": [{"type": "command", "command": "$HOME/<engine>/bin/hooks/gate-outbound-reply.sh"}]}
+    {"matcher": "Read", "hooks": [{"type": "command", "command": "\"$CLAUDE_PROJECT_DIR/bin/hooks/gate-read-size.sh\""}]},
+    {"matcher": "Agent", "hooks": [{"type": "command", "command": "\"$CLAUDE_PROJECT_DIR/bin/hooks/fable-call-log.sh\""}]},
+    {"matcher": "Bash", "hooks": [{"type": "command", "command": "\"$CLAUDE_PROJECT_DIR/bin/hooks/gate-rm-glob-var.sh\""},
+                                  {"type": "command", "command": "\"$HOME/<engine>/bin/hooks/tool-cap-swap.sh\"", "timeout": 10},
+                                  {"type": "command", "command": "\"$HOME/<engine>/bin/hooks/tool-cap-explain.sh\" pre", "timeout": 10},
+                                  {"type": "command", "command": "\"$HOME/<engine>/bin/hooks/gate-bus-send.sh\"", "timeout": 10},
+                                  {"type": "command", "command": "\"$HOME/<engine>/bin/hooks/gate-team-kill.sh\"", "timeout": 15}]},
+    {"matcher": "Bash", "hooks": [{"type": "command", "command": "\"$CLAUDE_PROJECT_DIR/bin/hooks/gate-heavy-run.sh\""}]},
+    {"matcher": "mcp__<connector>__(teams_chat_send|teams_channel_send|mail_send)", "hooks": [{"type": "command", "command": "\"$CLAUDE_PROJECT_DIR/bin/hooks/gate-outbound-draft.sh\""}]},
+    {"matcher": "mcp__<connector>__(teams_chat_send|teams_chat_reply|teams_channel_send|teams_channel_reply|mail_send|mail_reply|mail_forward)", "hooks": [{"type": "command", "command": "\"$HOME/<engine>/bin/hooks/gate-outbound-reply.sh\""}]}
   ],
   "PostToolUse": [
-    {"matcher": "Agent", "hooks": [{"type": "command", "command": "$CLAUDE_PROJECT_DIR/bin/hooks/fable-call-log.sh"}]},
-    {"matcher": "Bash", "hooks": [{"type": "command", "command": "$HOME/<engine>/bin/hooks/tool-cap-explain.sh post", "timeout": 10}]},
-    {"matcher": "mcp__<connector>__(teams_chat_send|teams_chat_reply|teams_channel_send|teams_channel_reply)", "hooks": [{"type": "command", "command": "$HOME/<engine>/bin/hooks/record-outbound-send.sh"}]}
+    {"matcher": "Agent", "hooks": [{"type": "command", "command": "\"$CLAUDE_PROJECT_DIR/bin/hooks/fable-call-log.sh\""}]},
+    {"matcher": "Bash", "hooks": [{"type": "command", "command": "\"$HOME/<engine>/bin/hooks/tool-cap-explain.sh\" post", "timeout": 10}]},
+    {"matcher": "mcp__<connector>__(teams_chat_send|teams_chat_reply|teams_channel_send|teams_channel_reply)", "hooks": [{"type": "command", "command": "\"$HOME/<engine>/bin/hooks/record-outbound-send.sh\""}]}
   ],
   "PostToolUseFailure": [
-    {"matcher": "Bash", "hooks": [{"type": "command", "command": "$HOME/<engine>/bin/hooks/tool-cap-explain.sh post", "timeout": 10}]}
+    {"matcher": "Bash", "hooks": [{"type": "command", "command": "\"$HOME/<engine>/bin/hooks/tool-cap-explain.sh\" post", "timeout": 10}]}
   ],
-  "Stop": [{"hooks": [{"type": "command", "command": "$HOME/<engine>/bin/hooks/stop-bus-reader.sh", "timeout": 10},
-                      {"type": "command", "command": "$HOME/<engine>/bin/hooks/stop-observer-disposition.sh", "timeout": 10}]}]
+  "Stop": [{"hooks": [{"type": "command", "command": "\"$HOME/<engine>/bin/hooks/stop-bus-reader.sh\"", "timeout": 10},
+                      {"type": "command", "command": "\"$HOME/<engine>/bin/hooks/stop-observer-disposition.sh\"", "timeout": 10}]}]
 }}
 ```
 

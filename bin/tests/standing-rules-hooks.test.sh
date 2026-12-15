@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # standing-rules-hooks.test.sh: the deviation report of bin/hooks/hooks-common.sh (through
-# bin/hooks/standing-rules.sh) and the daily cap of bin/hooks/fable-call-log.sh.
+# bin/hooks/standing-rules.sh), the daily cap of bin/hooks/fable-call-log.sh, and the settings examples in docs/.
 # Pure: hook payloads on stdin and a scratch TEAM_DIR at one literal path; no tmux, no claude.
 set -uo pipefail
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -96,5 +96,34 @@ for j in '{"hook_event_name":"PreToolUse","tool_input":null}' '[]' 'null' '{"hoo
 done
 out="$(printf 'not json' | bash "$FABLE" 2>&1)"; rc=$?
 [ "$rc" = 2 ] && ok "input that is not JSON: refused" || bad "not-JSON input (rc=$rc): $out"
+
+echo "5. the settings examples in docs/ are valid JSON, and their commands run from a path with a space"
+# A stub under the name of each hook stands in for it; it prints its name and arguments.
+mkdir -p "$S/a home/my engine/bin/hooks" "$S/a project/bin"
+for h in "$repo"/bin/hooks/*.sh; do
+  printf '#!/bin/sh\necho "ran ${0##*/} $*"\n' > "$S/a home/my engine/bin/hooks/${h##*/}"; chmod +x "$S/a home/my engine/bin/hooks/${h##*/}"
+done
+cp -r "$S/a home/my engine/bin/hooks" "$S/a project/bin/hooks"
+for doc in STANDING-RULES BUS-INBOX; do
+  # The commands of the ```json block that holds hooks, one per line; a fragment without its braces gets them.
+  if ! python3 - "$repo/docs/$doc.md" > "$S/commands" 2>"$S/err" <<'PY'
+import json, re, sys
+for block in re.findall(r"```json\n(.*?)```", open(sys.argv[1]).read(), re.S):
+    if '"type": "command"' in block:
+        d = json.loads(block if block.lstrip().startswith("{") else "{" + block + "}")
+        for groups in d.get("hooks", d).values():
+            for g in groups:
+                for h in g["hooks"]:
+                    print(h["command"])
+PY
+  then bad "$doc.md: the example is not valid JSON: $(tail -1 "$S/err")"; continue; fi
+  n=0; wrong=""
+  while IFS= read -r c; do
+    n=$((n + 1)); want="${c##*/}"; want="${want//\"/}"   # the script's name and its arguments
+    out="$(HOME="$S/a home" CLAUDE_PROJECT_DIR="$S/a project" sh -c "${c//<engine>/my engine}" 2>&1 </dev/null)"
+    [ "${out% }" = "ran $want" ] || wrong="$wrong [$c: $out]"
+  done < "$S/commands"
+  [ "$n" -gt 0 ] && [ -z "$wrong" ] && ok "$doc.md: valid JSON, all $n commands run" || bad "$doc.md ($n commands):$wrong"
+done
 
 [ "$fail" = 0 ] && echo "standing-rules-hooks.test: PASS" || { echo "standing-rules-hooks.test: FAIL"; exit 1; }

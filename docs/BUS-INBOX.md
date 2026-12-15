@@ -83,7 +83,7 @@ message as text, as `wait` does), and a daemon that reports a follower whose hea
   the settings every role session loads (a role's project dir is its working tree, not this clone):
 
 ```json
-"Stop": [{"hooks": [{"type": "command", "command": "$HOME/<engine>/bin/hooks/stop-bus-reader.sh", "timeout": 10}]}]
+"Stop": [{"hooks": [{"type": "command", "command": "\"$HOME/<engine>/bin/hooks/stop-bus-reader.sh\"", "timeout": 10}]}]
 ```
 
 ### Skill steps this document replaces
