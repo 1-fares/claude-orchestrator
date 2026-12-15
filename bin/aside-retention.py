@@ -11,15 +11,15 @@ entry, so the script refuses (rc 2) roots where that would reach other things: o
 or a root that is or holds the run dir, this clone or the home directory.
 
 ENTRIES (the only paths this script ever lists, claims or removes):
-  - <archive>/<YYYY-MM-DD>/<X>/<entry>  when the mover archived it, which the file .tmp-scratch-mover in it says; aged
-    from <YYYY-MM-DD> (the day it was archived). Any other directory of that shape, as a backup or a log tree may
-    have, is not touched; the report counts them;
-  - <aside>/<role>/<entry> when <role> is a team role, else <aside>/<entry>; aged from the NEWEST mtime of anything
-    inside it (an entry still being written to is young).
-  An entry older than ASIDE_RETENTION_DAYS (7) is a candidate. The owner is <X> or <role> when it is a team role (a
-  name whose base, trailing digits removed, has a role file roles/<base>.md in this clone, or "orchestrator");
-  anything else (a Claude Code project key, the s/ scratchpad dir) goes to the orchestrator. A symlink is never an
-  entry and is never followed; neither is a non-directory.
+  - <archive>/<YYYY-MM-DD>/<X>/<entry>  when the mover archived it, which the file .tmp-scratch-mover in it says. Any
+    other directory of that shape, as a backup or a log tree may have, is not touched; the report counts them;
+  - <aside>/<role>/<entry> when <role> is a team role, else <aside>/<entry>.
+  An entry is as old as the newest change in it: the larger of mtime and ctime of anything inside, the dir itself
+  included. mv, cp -p, tar and touch -d leave old mtimes on a dir set aside a minute ago; ctime says when it came. An
+  archived one is also no older than <YYYY-MM-DD>. An entry older than ASIDE_RETENTION_DAYS (7) is a candidate. The
+  owner is <X> or <role> when it is a team role (a name whose base, trailing digits removed, has a role file
+  roles/<base>.md in this clone, or "orchestrator"); anything else (a Claude Code project key, the s/ scratchpad dir)
+  goes to the orchestrator. A symlink is never an entry and is never followed; neither is a non-directory.
 
 ASK ONCE. With --ask, each candidate not asked before goes into ONE bus line per owner (literal paths and sizes; when
 the line would pass ASIDE_RETENTION_ASK_MAX_CHARS it names a list file under reports/ instead), and its asked time and
@@ -27,25 +27,33 @@ the directory's identity (device:inode:creation time, the last from statx) are r
 <run dir>/health/aside-retention-state.json. It is never asked again while it stays a candidate. A different directory
 found at an asked path (moved in, re-extracted, deleted and recreated with the same inode, which ext4 hands out
 again), or an ask recorded without an identity or with a device:inode identity only, is REPLACED: its ask and grace
-start again, and it is never removed on the old ask. An entry whose creation time cannot be read is asked about but
+start again, and it is never removed on the old ask. An entry in which something changed since the ask (the newest
+change is recorded with it) is CHANGED: the same. An entry whose creation time cannot be read is asked about but
 never removed.
 
-CLAIM. An entry is kept while it holds a `.keep` (any kind), or after `aside-retention.py keep <path>` (the owner runs
-it, or the orchestrator for an owner who replied "keep <path>"). `keep` refuses, with rc 2, any path that is not an
-entry (an owner dir, a date dir, a file, anything outside the roots), so a claim that would protect nothing is never
-accepted. A claim on an entry that is not old yet is kept and still holds once it ages.
+CLAIM. An entry is kept while it holds a `.keep` (any kind) at any depth, or after `aside-retention.py keep <path>`
+(the owner runs it, or the orchestrator for an owner who replied "keep <path>"). `keep` records the claim in the run
+dir and creates <path>/.keep: the state of this run dir is not read by the next run, the archive is the same one. Where
+the .keep cannot be made it says so (rc 2). `keep` refuses, with rc 2, any path that is not an entry (an owner dir, a
+date dir, a file, anything outside the roots), so a claim that would protect nothing is never accepted. A claim on an
+entry that is not old yet is kept and still holds once it ages.
 
 DELETE IS OPT-IN. Only --delete removes anything; run without it until the reports of a first period have been
-reviewed. With --delete, an entry is removed when, re-checked just before its removal against a state file RE-READ
-from disk: it was asked ASIDE_RETENTION_GRACE_H (24) hours ago or more, it has no claim and no .keep, it is still older
-than ASIDE_RETENTION_DAYS by a fresh stat, it is not a symlink, its real path equals its literal path (no symlinked
-component) and sits strictly inside one of the two real roots, nothing inside it is unreadable or unremovable (a
-dir without read, write and search permission: the entry is skipped whole, never half removed), nothing is mounted in
-it, and no mount elsewhere shows a part of it. Removal walks from
-the real root one component at a time with O_NOFOLLOW, checks that the entry is the same directory (device, inode
-and creation time) that was checked, checks the mounts again, and removes it by name under that pinned parent (shutil's fd-based rmtree,
-which removes symlinks inside it without following them). A parent swapped for a symlink or another dir after the
-check is refused. Never a wildcard, never a glob. Without --delete the same check prints WOULD DELETE.
+reviewed. With --delete, an entry is removed when, re-checked just before its removal against a state file RE-READ from
+disk: it was asked ASIDE_RETENTION_GRACE_H (24) hours ago or more, by the wall clock and by the uptime that the runs
+since have added up (a clock that is set forward is no grace period; time while the host is down does not count), it
+has no claim and no .keep, it is still older than ASIDE_RETENTION_DAYS by a fresh stat, it is not a symlink, its real
+path equals its literal path (no symlinked component) and sits strictly inside one of the two real roots, nothing
+inside it is unreadable or unremovable (a dir without read, write and search permission: the entry is skipped whole,
+never half removed), nothing is mounted in it, no mount elsewhere shows a part of it, and nobody uses it: no process of
+this uid has its path in the command line, environment, cwd or an open file, `lsof +D` lists nothing in it, and no
+docker container bind-mounts a path in it. What cannot be asked counts as in use: a process that hides its files (but
+for those in TMP_SCRATCH_UNREADABLE_OK), a missing lsof, a docker that does not answer. These are the checks of
+bin/tmp-scratch-mover.py (bin/lib/scratch_checks.py). Removal walks from the real root one component at a time with
+O_NOFOLLOW, checks that the entry is the same directory (device, inode and creation time) that was checked, checks the
+mounts again, and removes it by name under that pinned parent (shutil's fd-based rmtree, which removes symlinks inside
+it without following them). A parent swapped for a symlink or another dir after the check is refused. Never a wildcard,
+never a glob. Without --delete the same check prints WOULD DELETE.
 
 LOCK. A run and a `keep` take the same exclusive lock (<run dir>/health/aside-retention.lock): a run that finds it held
 exits 0 at once; `keep` waits for it (up to 10 minutes), so a claim can never be overwritten by a run in progress.
@@ -58,17 +66,19 @@ claims): the run lists, asks and removes nothing, writes a NOTE in the report an
 orchestrator once per run; `keep` refuses. Options are never abbreviated (`--del` is an error).
 
 Every run rewrites <run dir>/reports/aside-retention.md (listed, due, skipped with reason) and appends one line per
-action to <run dir>/reports/aside-retention.log. Paths with a control character or '|' are written JSON-quoted.
+action to <run dir>/reports/aside-retention.log. Paths with a control character or '|', or that are not UTF-8, are
+written JSON-quoted.
 
 Settings (config/tmp-scratch.conf, or the environment): ASIDE_RETENTION_DAYS (1 to 3650, default 7),
-ASIDE_RETENTION_GRACE_H (1 to 87600, default 24), ASIDE_RETENTION_ASK_MAX_CHARS (200 to 100000, default 3000);
-with a bad value of any setting the run is refused (rc 2). Test seams, honoured only with AR_TEST_SEAMS=1: AR_NOW (the
-time), AR_NO_BTIME=1 (no creation time); AR_BUS_SEND names the sender (default bin/bus-send.py).
+ASIDE_RETENTION_GRACE_H (1 to 87600, default 24), ASIDE_RETENTION_ASK_MAX_CHARS (200 to 100000, default 3000); with a
+bad value of any setting the run is refused (rc 2). Test seams, honoured only with AR_TEST_SEAMS=1: AR_NOW (the time,
+also for the uptime), AR_UPTIME ("<boot id> <seconds>"), AR_NO_BTIME=1 (no creation time); AR_BUS_SEND names the sender
+(default bin/bus-send.py).
 
 Usage: aside-retention.py [--ask] [--delete] [--team-dir DIR] [--archive DIR] [--aside DIR]
        aside-retention.py keep <path> [--team-dir DIR] [--archive DIR] [--aside DIR]
 Exit: 0 ok (also when another run holds the lock) | 2 bad arguments or settings, no run dir, refused roots, or keep on
-      a non-entry | 3 a removal failed (the rest still ran).
+      a non-entry or without its .keep | 3 a removal failed (the rest still ran).
 """
 import argparse
 import datetime
@@ -130,9 +140,39 @@ def now_utc():
     return datetime.datetime.now(datetime.timezone.utc)
 
 
+def uptime():
+    """(boot id, seconds since that boot, time asleep included): a clock that no correction of the time moves."""
+    if os.environ.get("AR_TEST_SEAMS") == "1" and os.environ.get("AR_UPTIME"):
+        boot, s = os.environ["AR_UPTIME"].split()
+        return boot, float(s)
+    if os.environ.get("AR_TEST_SEAMS") == "1" and os.environ.get("AR_NOW"):
+        return "test", now_utc().timestamp()
+    with open("/proc/sys/kernel/random/boot_id", encoding="ascii") as f:
+        return f.read().strip(), time.clock_gettime(time.CLOCK_BOOTTIME)
+
+
+def waited_s(rec, up):
+    """Seconds since the ask by uptime(): what the runs up to the last one added up (rec["uptime"]: boot id, seconds
+    then, sum), and what this boot has added since. 0 when the record says nothing."""
+    try:
+        boot, at, total = rec["uptime"]
+        return float(total) + max(0.0, up[1] - (float(at) if boot == up[0] else 0.0))
+    except (KeyError, TypeError, ValueError):
+        return 0.0
+
+
+ASK_KEYS = ("asked_at", "ident", "changed", "uptime")   # what a record says about its ask, and what a new ask drops
+
+
+def unask(rec):
+    for k in ASK_KEYS:
+        rec.pop(k, None)
+
+
 def q(path):
-    """A path as one safe token for the report, the log and the bus."""
-    return json.dumps(path) if re.search(r"[\x00-\x1f\x7f|]", path) else path
+    """A path as one safe token for the report, the log and the bus. A name that is not UTF-8 reaches Python with lone
+    surrogates, which no file or pipe takes."""
+    return json.dumps(path) if re.search("[\x00-\x1f\x7f|\ud800-\udfff]", path) else path
 
 
 def ident_of(path):
@@ -151,31 +191,34 @@ RWX = os.R_OK | os.W_OK | os.X_OK
 
 
 def walk_stats(path):
-    """(bytes on disk, newest mtime, problem) of a tree, never following a symlink. problem is None, or names the first
-    part that could not be read (its newer files would be hidden from the age) or a dir whose contents could not be
-    removed (no read, write and search permission), so a removal is skipped whole instead of half done."""
-    total, newest, problems = 0, 0.0, []
+    """(bytes on disk, newest mtime or ctime in ns, problem, first .keep or None) of a tree, never following a symlink.
+    problem is None, or names the first part that could not be read (its newer files would be hidden from the age, a
+    .keep in it too) or a dir whose contents could not be removed (no read, write and search permission), so a removal
+    is skipped whole instead of half done."""
+    total, newest, problems, keep = 0, 0, [], None
     try:
         st = os.lstat(path)
-        total, newest = st.st_blocks * 512, st.st_mtime
+        total, newest = st.st_blocks * 512, max(st.st_mtime_ns, st.st_ctime_ns)
     except OSError:
-        return 0, 0.0, "the entry cannot be read"
+        return 0, 0, "the entry cannot be read", None
     if not os.access(path, RWX):
         problems.append(path)
     for dirpath, dirnames, filenames in os.walk(path, followlinks=False,
                                                 onerror=lambda e: problems.append(e.filename or path)):
         for n in dirnames + filenames:
             p = os.path.join(dirpath, n)
+            if n == ".keep" and keep is None:
+                keep = p
             try:
                 st = os.lstat(p)
             except OSError:
                 problems.append(p)
                 continue
             total += st.st_blocks * 512
-            newest = max(newest, st.st_mtime)
+            newest = max(newest, st.st_mtime_ns, st.st_ctime_ns)
             if stat.S_ISDIR(st.st_mode) and not os.access(p, RWX, follow_symlinks=False):
                 problems.append(p)
-    return total, newest, (q(problems[0]) + " cannot be read or emptied" if problems else None)
+    return total, newest, (q(problems[0]) + " cannot be read or emptied" if problems else None), keep
 
 
 def human(n):
@@ -238,12 +281,24 @@ def root_conflict(archive, aside, team_dir):
 
 
 def age_days(path, info, now):
-    """(age in whole days, bytes, problem) by a fresh look at the disk; problem as in walk_stats."""
+    """(age in whole days, bytes, problem, newest change, .keep) by a fresh look at the disk; the last three as in
+    walk_stats."""
     _root, _owner, kind, day = info
-    size, newest, problem = walk_stats(path)
+    size, newest, problem, keep = walk_stats(path)
+    age = int((now.timestamp() - newest / 1e9) // 86400)
     if kind == "archive":
-        return (now.date() - day).days, size, problem
-    return int((now.timestamp() - newest) // 86400), size, problem
+        age = min(age, (now.date() - day).days)
+    return age, size, problem, newest, keep
+
+
+def used_by(path):
+    """(reason, processes): why the entry may be in use (see DELETE IS OPT-IN), or None."""
+    procs = checks.scan_processes(os.getuid(), os.getpid(), SETTINGS["TMP_SCRATCH_UNREADABLE_OK"].split(","))
+    hits = checks.referencing(procs, path)
+    if hits:
+        return "in use: " + ", ".join("pid %d (%s, %s)" % h for h in hits[:5]), procs
+    return (checks.mount_reason(path, procs) or checks.blind_reason(procs, SETTINGS["TMP_SCRATCH_UNREADABLE_OK"].split(","))
+            or checks.lsof_holders(path) or checks.container_reason(path, checks.docker_mount_sources())), procs
 
 
 def safe_to_remove(path, roots_real):
@@ -295,16 +350,16 @@ def save_state(p, st):
 
 def merge_save(p, mine, forgotten):
     """Write this run's view without losing a claim written to the file meanwhile: the file on disk is re-read, a claim
-    found there is kept, this run's owner/size/asked_at are applied, and the paths this run forgot are dropped."""
+    found there is kept, this run's owner, size and ask are applied, and the paths this run forgot are dropped."""
     disk = load_state(p)
     for path in forgotten:
         disk["paths"].pop(path, None)
     for path, rec in mine["paths"].items():
         d = disk["paths"].setdefault(path, {})
-        for k in ("owner", "size", "asked_at", "ident"):
+        for k in ("owner", "size") + ASK_KEYS:
             if k in rec:
                 d[k] = rec[k]
-            elif k in ("asked_at", "ident"):
+            elif k in ASK_KEYS:
                 d.pop(k, None)
         if not d.get("claimed_at") and rec.get("claimed_at"):
             d["claimed_at"], d["claim"] = rec["claimed_at"], rec.get("claim", "?")
@@ -329,6 +384,11 @@ def send(to, text):
         return p.returncode == 0
     except (OSError, subprocess.TimeoutExpired):
         return False
+
+
+def append(path, text):
+    with open(path, "a", encoding="utf-8", errors="backslashreplace") as f:
+        f.write(text)
 
 
 def take_lock(path, wait_s):
@@ -374,7 +434,7 @@ def main(argv):
         return 2
     roots = [r for r in (archive, aside) if is_real_dir(r)]
     roots_real = [os.path.realpath(r) for r in roots]
-    now = now_utc()
+    now, up = now_utc(), uptime()
     stamp = now.strftime("%Y-%m-%dT%H:%M:%SZ")
     health = os.path.join(a.team_dir, "health")
     state_p = os.path.join(health, "aside-retention-state.json")
@@ -382,10 +442,18 @@ def main(argv):
     log_p = os.path.join(a.team_dir, "reports", "aside-retention.log")
     os.makedirs(os.path.dirname(log_p), exist_ok=True)
 
+    for s in (sys.stdout, sys.stderr):
+        s.reconfigure(errors="backslashreplace")
+
     def log(line):
-        with open(log_p, "a", encoding="utf-8") as f:
-            f.write("%s %s\n" % (stamp, line))
-        print("%s %s" % (stamp, line))
+        """To the log and to stdout. A full disk or a closed pipe ends no run between a removal and its record."""
+        line = "%s %s\n" % (stamp, line)
+        for what, write in ((log_p, lambda: append(log_p, line)), ("stdout", lambda: print(line, end="", flush=True))):
+            try:
+                write()
+            except OSError as e:
+                if what == log_p:
+                    print("%s cannot write %s: %s" % (stamp, log_p, e.strerror), file=sys.stderr)
 
     lock = take_lock(os.path.join(health, "aside-retention.lock"), 600 if a.cmd == "keep" else 0)
     if lock is None:
@@ -427,6 +495,14 @@ def main(argv):
         rec["claim"] = "keep command"
         save_state(state_p, st)
         log("CLAIM %s (keep command)" % q(p))
+        keep = os.path.join(p, ".keep")
+        try:
+            if not os.path.lexists(keep):
+                os.close(os.open(keep, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600))
+        except OSError as e:
+            print("aside-retention: cannot create %s (%s): the claim holds for this run dir only, not for a later one"
+                  % (q(keep), e.strerror), file=sys.stderr)
+            return 2
         return 0
 
     root_notes = ["%s has a symlinked component (real path %s): every removal there will be skipped"
@@ -457,17 +533,19 @@ def main(argv):
 
     for path, info in sorted(ents.items()):
         _root, owner, _kind, _day = info
-        age, size, _problem = age_days(path, info, now)
+        age, size, _problem, changed, keep = age_days(path, info, now)
         rec = st["paths"].get(path)
         if age <= DAYS:
-            if rec is not None and rec.pop("asked_at", None):
+            if rec is not None and rec.get("asked_at"):
+                unask(rec)
                 log("YOUNG AGAIN %s: ask reset (claim, if any, kept)" % q(path))
             continue
         rec = st["paths"].setdefault(path, {})
         rec["owner"], rec["size"] = owner, size
         listed.append((path, owner, age, size))
-        if os.path.lexists(os.path.join(path, ".keep")) and not rec.get("claimed_at"):
-            rec["claimed_at"], rec["claim"] = stamp, ".keep file"
+        if keep and not rec.get("claimed_at"):
+            rec["claimed_at"] = stamp
+            rec["claim"] = ".keep file" if keep == os.path.join(path, ".keep") else ".keep file " + q(os.path.relpath(keep, path))
         if rec.get("claimed_at"):
             continue
         cur = ident_of(path)
@@ -475,26 +553,32 @@ def main(argv):
         if rec.get("asked_at") and parse_ts(rec["asked_at"]) is None:
             # the owner is asked again: restarting the grace alone would tell nobody
             log("BAD ASK TIME %s (%r): its ask starts again" % (q(path), rec["asked_at"]))
-            rec.pop("asked_at", None)
-            rec.pop("ident", None)
+            unask(rec)
         elif rec.get("asked_at") and rec.get("ident") != cur:
             log("REPLACED %s: not the dir that was asked about (asked %s, now %s); its ask starts again"
                 % (q(path), rec.get("ident") or "no identity recorded", cur))
-            rec.pop("asked_at", None)
-            rec.pop("ident", None)
+            unask(rec)
+        elif rec.get("asked_at") and rec.get("changed") != changed:
+            log("CHANGED %s: something in it changed after its owner was asked (%s); its ask starts again" % (q(path), rec["asked_at"]))
+            unask(rec)
         if not rec.get("asked_at"):
             if a.ask:
-                asked_now.setdefault(owner, []).append((path, size))
+                asked_now.setdefault(owner, []).append((path, size, changed))
             continue
+        waited = waited_s(rec, up)
+        rec["uptime"] = [up[0], up[1], waited]
         asked = parse_ts(rec["asked_at"])
         if asked is None:   # handled above (BAD ASK TIME); kept so an unreadable time can never count as due
             continue
         if now - asked >= datetime.timedelta(hours=GRACE_H):
-            due.append((path, owner, size))
+            if waited >= GRACE_H * 3600:
+                due.append((path, owner, size))
+            else:
+                log("WAIT %s: asked %s, but the host was up for only %.1fh of that" % (q(path), rec["asked_at"], waited / 3600))
 
     for owner, items in sorted(asked_now.items()):
-        total = sum(s for _p, s in items)
-        listing = "; ".join("%s (%s)" % (q(p), human(s)) for p, s in items)
+        total = sum(s for _p, s, _c in items)
+        listing = "; ".join("%s (%s)" % (q(p), human(s)) for p, s, _c in items)
         tail = (". Each is deleted after %dh unless claimed: touch <path>/.keep, or run python3 -I bin/aside-retention.py "
                 "keep <path>, or reply 'keep <path>' to the orchestrator. This is the only ask." % GRACE_H)
         head = ("status: [aside-retention %s] %d dirs of yours in the scratch archive or aside dir are older than %d days (%s): "
@@ -503,12 +587,11 @@ def main(argv):
         if len(text) > BUS_TEXT_MAX:
             lf = os.path.join(a.team_dir, "reports", "aside-retention-ask-%s-%s.txt" % (owner, now.strftime("%Y%m%dT%H%M%SZ")))
             with open(lf, "w", encoding="utf-8") as f:
-                f.write("".join("%s\t%s\n" % (q(p), human(s)) for p, s in items))
+                f.write("".join("%s\t%s\n" % (q(p), human(s)) for p, s, _c in items))
             text = head + "the list is in %s" % lf + tail
         if send(owner, text):
-            for p, _s in items:
-                st["paths"][p]["asked_at"] = stamp
-                st["paths"][p]["ident"] = idents.get(p)   # the identity seen by the scan that built this ask
+            for p, _s, changed in items:   # the identity and the newest change are those of the scan that built this ask
+                st["paths"][p].update(asked_at=stamp, ident=idents.get(p), changed=changed, uptime=[up[0], up[1], 0.0])
             log("ASKED %s: %d dirs, %s" % (owner, len(items), human(total)))
         else:
             log("ASK FAILED %s: %d dirs (will ask on the next run)" % (owner, len(items)))
@@ -539,25 +622,24 @@ def main(argv):
             reason = safe_to_remove(path, roots_real)
         if reason is None and info is None:
             reason = "no longer an entry"
-        if reason is None and os.path.lexists(os.path.join(path, ".keep")):
-            reason = ".keep appeared"
         if reason is None and fresh.get("claimed_at"):
             reason = "claimed"
         if reason is None and fresh.get("ident") != "%d:%d:%d" % ident:
             reason = "not the dir that was asked about; asked again on the next --ask run"
         if reason is None:
             asked = parse_ts(fresh.get("asked_at", ""))
-            if asked is None or now - asked < datetime.timedelta(hours=GRACE_H):
+            if asked is None or now - asked < datetime.timedelta(hours=GRACE_H) or waited_s(fresh, up) < GRACE_H * 3600:
                 reason = "not asked %dh ago" % GRACE_H
         if reason is None:
-            age_now, _s, problem = age_days(path, info, now)
-            if problem:
+            age_now, _s, problem, changed, keep = age_days(path, info, now)
+            if keep:
+                reason = ".keep appeared (%s)" % q(keep)
+            elif problem:
                 reason = "%s: skipped whole, never half removed" % problem
-            elif age_now <= DAYS:
-                reason = "no longer older than %d days" % DAYS
+            elif age_now <= DAYS or changed != fresh.get("changed"):
+                reason = "changed since its owner was asked; asked again when it is %d days old" % DAYS
         if reason is None:
-            procs = checks.scan_processes(os.getuid(), os.getpid(), SETTINGS["TMP_SCRATCH_UNREADABLE_OK"].split(","))
-            reason = checks.mount_reason(path, procs)
+            reason, procs = used_by(path)
         if reason is not None:
             skipped.append((path, reason))
             log("SKIP %s: %s" % (q(path), reason))
@@ -588,7 +670,7 @@ def main(argv):
         st = load_state(state_p)
     except StateUnreadable:
         pass   # report from this run's own view
-    with open(report_p, "w", encoding="utf-8") as f:
+    with open(report_p, "w", encoding="utf-8", errors="backslashreplace") as f:
         f.write("# aside-retention %s (delete %s)\n\n" % (stamp, "ON" if a.delete else "OFF: WOULD DELETE only"))
         for n in root_notes:
             f.write("NOTE: %s\n\n" % n)

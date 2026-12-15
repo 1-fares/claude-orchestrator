@@ -209,7 +209,7 @@ def path_candidates(blob, field):
 
 
 def resolved_paths(blob, cwd, field="cmdline", cache=None):
-    """(realpaths, capped): the realpath of every path candidate that differs from it as written, NUL-joined.
+    """(realpaths, capped): the realpath of every path candidate that differs from the text as written, NUL-joined.
 
     A process whose argv names <link>/out.log, a bare <link>, or a <link name with a space>, <link> a symlink into a
     session's scratchpad, does not contain the session id literally. Absolute
@@ -239,13 +239,13 @@ def resolved_paths(blob, cwd, field="cmdline", cache=None):
             except (OSError, ValueError):
                 cache[p] = None
         real = cache[p]
-        if real is not None and real != os.path.normpath(p):
+        if real is not None and real != c:
             out.append(real)
     return b"\0".join(out), capped
 
 
 def referencing(procs, session):
-    """[(pid, comm, field)] of every process whose cmdline/environ/cwd/fd contains the session name."""
+    """[(pid, comm, field)] of every process whose cmdline/environ/cwd/fd contains the session name (or a real path)."""
     needle = os.fsencode(session)
     hits = []
     for p in procs:

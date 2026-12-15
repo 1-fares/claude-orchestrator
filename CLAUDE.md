@@ -263,7 +263,7 @@ Detail for each entry: the README section named, a doc, or the script header.
   database restore add `--restore`: it then also refuses when `/` is short of space.
 - `bin/aside-retention.py [--ask] [--delete]` (cron) and `keep <entry>`: asks the
   owner of scratch archived or set aside over a week ago once, and with `--delete`
-  removes what nobody claimed within a day. Scratch a role sets aside by hand goes
+  removes what nobody claimed within a day and no process uses. Scratch a role sets aside by hand goes
   under `$TEAM_DIR/tmp-aside/<role>/`, where this covers it.
 - `bin/heavy-run.sh --label '<what>' -- <command>` (and `--status`; `--solo`
   holds every slot, for timing measurements): runs a test

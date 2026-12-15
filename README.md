@@ -1058,12 +1058,14 @@ fail. Three parts deal with that:
   Without `--apply` it prints what it would move and why the rest stays. A band held
   for two hours sends one bus task to the orchestrator.
 - **Retention.** [`bin/aside-retention.py`](./bin/aside-retention.py) lists what has
-  been for more than seven days in the archive, or in the directory where roles set
-  large scratch aside by hand. In the archive only the mover's own directories count
-  (it leaves a file `.tmp-scratch-mover` in each). `--ask` asks each owner once over the bus; an
-  owner keeps an entry with `touch <entry>/.keep` or
-  `bin/aside-retention.py keep <entry>`. Only `--delete` removes anything: entries
-  asked about at least a day ago that nobody claimed. The report is
+  been unchanged for more than seven days in the archive, or in the directory where
+  roles set large scratch aside by hand. In the archive only the mover's own
+  directories count (it leaves a file `.tmp-scratch-mover` in each). `--ask` asks each
+  owner once over the bus; an owner keeps an entry with `touch <entry>/.keep` or
+  `bin/aside-retention.py keep <entry>`, which creates that file; a `.keep` anywhere
+  inside counts. Only `--delete` removes anything: entries asked about at least a day
+  ago that nobody claimed, changed or uses. In use means what it means for the mover,
+  so without `lsof` nothing is removed. The report is
   `$TEAM_DIR/reports/aside-retention.md`.
 
 Retention does not run from the launcher: wire it into cron, first without
@@ -1089,8 +1091,8 @@ stands in for a bad value:
 | `TMP_MOVER_NOTES` | `tasks/`, `$TEAM_DIR`, `$TEAM_DIR/handoff` | notes whose mention of a session or scratchpad keeps it |
 | `TMP_MOVER_MIN_AGE_H` | 24 | hours a session and its scratch must have been idle |
 | `TMP_MOVER_MAX_ARCHIVE_PCT` | 84 | no move takes the archive's file system to this used percentage |
-| `TMP_SCRATCH_UNREADABLE_OK` | `systemd`, `sshd`, `ssh-agent` and similar | processes that hide their cwd and files and may run all the same; any other one that does keeps everything in place |
-| `ASIDE_RETENTION_DAYS`, `ASIDE_RETENTION_GRACE_H` | 7, 24 | age before the ask; hours between the ask and the removal |
+| `TMP_SCRATCH_UNREADABLE_OK` | `systemd`, `sshd`, `ssh-agent` and similar | processes that hide their cwd and files and may run all the same; any other one that does stops every move and removal |
+| `ASIDE_RETENTION_DAYS`, `ASIDE_RETENTION_GRACE_H` | 7, 24 | days without a change before the ask; hours the host must have been up between the ask and the removal |
 | `ASIDE_RETENTION_ASK_MAX_CHARS` | 3000 | a longer ask names a list file instead |
 
 The watchdog's side is set in its environment: `DTW_MOVER` (empty disables the
