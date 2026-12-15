@@ -142,7 +142,8 @@ def holding(u):
 # Tool calls that do not make a handoff note out of date: reads, and calls that only report or file what was done
 # (a status line, a bus message, the bus reader, a ledger edit). A role writes its note, then reports.
 READ_ONLY_TOOLS = ("Read", "Grep", "Glob")
-RE_REPORT_CMD = re.compile(r"(status-line\.sh|bus-send\.py|bus-inbox\.py|(^|[/ ])send\.py)")
+RE_REPORT_CMD = re.compile(r"\s*((bash|python3)\s+)?([^\s=]*/)?(status-line\.sh|bus-send\.py|bus-inbox\.py|send\.py)(\s|$)")
+RE_QUOTED = re.compile(r"""'[^']*'|"(?:[^"\\$`]|\\.|\$(?![({]))*\"""", re.S)     # a quoted text that runs no command
 BUS_SKILLS = ("is", "inter-session")
 
 
@@ -150,12 +151,25 @@ def handoff_path(team_dir, unit):
     return os.path.join(team_dir, "handoff", unit + ".md")
 
 
+def _only_reports(cmd):
+    """True when every command of a shell text is a report (RE_REPORT_CMD), after a leading `cd` or none. A text with
+    anything left outside the quotes that could hide a command or write a file (a substitution, a subshell, a
+    here-document, a redirection, a comment, an escape) is not split, so it counts as work."""
+    bare = re.sub(r"\\\n|2>&1|[12&]?>\s?/dev/null", " ", RE_QUOTED.sub("_", cmd))
+    if re.search(r"""['"`\\<>()#]|\$(?!\w)|\$_""", bare):
+        return False
+    cmds = [c for c in re.split(r"[;|&\n]", bare) if c.strip()]
+    if len(cmds) > 1 and re.match(r"\s*cd\s", cmds[0]):
+        cmds = cmds[1:]
+    return bool(cmds) and all(RE_REPORT_CMD.match(c) for c in cmds)
+
+
 def _reports_only(name, inp):
-    """True for a tool call that does not count as work on a unit (see READ_ONLY_TOOLS and RE_REPORT_CMD)."""
+    """True for a tool call that does not count as work on a unit (see READ_ONLY_TOOLS and _only_reports)."""
     if name in READ_ONLY_TOOLS:
         return True
     if name == "Bash":
-        return bool(RE_REPORT_CMD.search(str(inp.get("command") or "")))
+        return _only_reports(str(inp.get("command") or ""))
     if name == "Skill":
         return (inp.get("skill") or "") in BUS_SKILLS
     if name in ("Edit", "Write", "MultiEdit"):
