@@ -23,10 +23,13 @@ KEEP="${RTL_KEEP_BYTES:-5242880}"
 # any depth and for any run id. find lists only the logs already over MAX: one fork per call,
 # not one stat per log. The former glob list expanded before `shopt -s globstar`, so `**`
 # matched one level only, and `.team-r*` missed run ids that do not start with r.
+# A directory named tmp-archive or tmp-aside is left alone: it holds scratch that
+# bin/tmp-scratch-mover.py or a role moved out of /tmp, whose owner may still want a log whole.
 # shellcheck disable=SC2206
 globs=( ${RTL_GLOBS:-} )
 if [ "${#globs[@]}" -eq 0 ]; then
-  mapfile -t globs < <(find "$repo"/.team "$repo"/.team-*/ -type f -name '*.log' -size +"${MAX}"c 2>/dev/null)
+  mapfile -t globs < <(find "$repo"/.team "$repo"/.team-*/ \( -type d \( -name tmp-archive -o -name tmp-aside \) -prune \) \
+    -o \( -type f -name '*.log' -size +"${MAX}"c -print \) 2>/dev/null)
 fi
 
 rotated=0

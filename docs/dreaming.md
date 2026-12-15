@@ -94,8 +94,11 @@ prune --builder <name> --force --filter until=23h` and nothing else, skipped
 while a docker build runs). Dry-run by default; `--apply` executes. No LLM.
 
 Run-log size is not the janitor's job: `bin/rotate-team-logs.sh` caps the
-run dirs' `*.log` files and runs only from `bin/disk-tmp-watchdog.sh`, once
-per watchdog cycle, so `DISK_TMP_WATCHDOG_DISABLED=1` also stops it.
+run dirs' `*.log` files (not those under `tmp-archive/` and `tmp-aside/`) and
+runs only from `bin/disk-tmp-watchdog.sh`, once per watchdog cycle, so
+`DISK_TMP_WATCHDOG_DISABLED=1` also stops it. Nor are those two directories:
+`bin/aside-retention.py` asks their owners and removes what nobody claims
+(README, "/tmp scratch and archive retention").
 
 ## Scheduling
 

@@ -998,7 +998,7 @@ on every call. Opt-outs, each `=1`: `API_WATCHDOG_DISABLED`,
 | `permission-mode-watchdog.sh` | hold every pane in the permission mode the run was launched with, so drift cannot park the run on a confirmation prompt | `launch-team.sh`, `start-orchestrator.sh` (incl. recovery), `add-role.sh`, and self-healed by `tmux-watchdog.sh` | `stop-team.sh`, `panic.sh` (also via `reset.sh`), `cleanup.sh --force` |
 | `tmux-watchdog.sh` | detect tmux-server crash, snapshot panes, self-heal the daemons marked "self-healed" in this table | `launch-team.sh`, `start-orchestrator.sh` (incl. recovery), `add-role.sh` | `stop-team.sh`, `panic.sh` (also via `reset.sh`), `cleanup.sh --force` |
 | `host-ram-watchdog.sh` | host OOM guard; writes the band marker `bin/gates/heavy-work-gate.sh` reads | `launch-team.sh`, `start-orchestrator.sh` (incl. recovery), `add-role.sh`, and self-healed by `tmux-watchdog.sh` | `stop-team.sh`, `panic.sh` (also via `reset.sh`), `cleanup.sh --force` |
-| `disk-tmp-watchdog.sh` | disk / tmp usage guard; also runs `bin/rotate-team-logs.sh` once per cycle to cap run-log size | `launch-team.sh`, `start-orchestrator.sh` (incl. recovery), `add-role.sh`, and self-healed by `tmux-watchdog.sh` | `stop-team.sh`, `panic.sh` (also via `reset.sh`), `cleanup.sh --force` |
+| `disk-tmp-watchdog.sh` | disk / tmp usage guard; starts `bin/tmp-scratch-mover.py` when `/tmp` trips its band (see [below](#tmp-scratch-and-archive-retention)); also runs `bin/rotate-team-logs.sh` once per cycle to cap run-log size | `launch-team.sh`, `start-orchestrator.sh` (incl. recovery), `add-role.sh`, and self-healed by `tmux-watchdog.sh` | `stop-team.sh`, `panic.sh` (also via `reset.sh`), `cleanup.sh --force` |
 | `chrome-supervisor.sh` | un-wedge roles stuck on a hung chrome MCP call (not self-healed) | `launch-team.sh`, `start-orchestrator.sh` (incl. recovery), `add-role.sh` | `stop-team.sh`, `panic.sh` (also via `reset.sh`), `cleanup.sh --force` |
 | `observer.sh` | periodic model-backed advice and audit; recommends, never acts | `launch-team.sh`, `start-orchestrator.sh` (incl. recovery), `add-role.sh`, and self-healed by `tmux-watchdog.sh` | `stop-team.sh`, `panic.sh` (also via `reset.sh`), `cleanup.sh --force` |
 | intake poller (optional; `$INTAKE_POLLER` or `<working-tree>/scripts/poller.py`) | ping the orchestrator on external traffic | `launch-team.sh`, `start-orchestrator.sh` (incl. recovery), `add-role.sh`, and self-healed by `tmux-watchdog.sh` | `stop-team.sh`, `panic.sh` (also via `reset.sh`), `cleanup.sh --force` |
@@ -1031,6 +1031,62 @@ old-code instance survived every restart and doubled each `/compact`
 keystroke). If you ever see two of one
 watchdog: `pgrep -af '<name>-watchdog.sh'` should show exactly one; if not,
 `panic.sh` then resume.
+
+### /tmp scratch and archive retention
+
+Claude Code keeps every session's scratch under `/tmp/claude-<uid>/` and nothing
+removes it when the session ends. On a RAM-backed `/tmp`, the more so with a
+per-user quota, the scratch of ended sessions fills it until every role's writes
+fail. Three parts deal with that:
+
+- **The band.** `bin/disk-tmp-watchdog.sh` and `bin/gates/heavy-work-gate.sh`
+  measure `/tmp` against the limit that is reached first: the larger of `df` and
+  this user's quota use ([`bin/lib/disk-tmp.sh`](./bin/lib/disk-tmp.sh)). Without
+  a user quota on the mount it is `df` alone.
+- **The mover.** When `/tmp` enters WARN or FREEZE the watchdog starts
+  [`bin/tmp-scratch-mover.py --apply`](./bin/tmp-scratch-mover.py), which moves the
+  scratch of dead sessions to an archive on disk and never deletes. A session
+  moves only when its transcript is a day old and no process, open file, live
+  session record, container mount or note still refers to it; the header lists
+  every condition. Without `--apply` it prints what it would move and why the rest
+  stays. A band held for two hours sends one bus task to the orchestrator.
+- **Retention.** [`bin/aside-retention.py`](./bin/aside-retention.py) lists what has
+  been in the archive, or in the directory where roles set large scratch aside by
+  hand, for more than seven days. `--ask` asks each owner once over the bus; an
+  owner keeps an entry with `touch <entry>/.keep` or
+  `bin/aside-retention.py keep <entry>`. Only `--delete` removes anything: entries
+  asked about at least a day ago that nobody claimed. The report is
+  `$TEAM_DIR/reports/aside-retention.md`.
+
+Retention does not run from the launcher: wire it into cron, first without
+`--delete`, and add `--delete` once its reports have been read. Name the run, so
+that it finds the run dir and the bus:
+
+```cron
+5 4 * * * cd <clone> && TEAM_RUN_ID=<run-id> bash -c '. bin/team-env.sh; python3 -I bin/aside-retention.py --ask' >> .team-backup.log 2>&1
+```
+
+Paths and ages are set in
+[`config/tmp-scratch.conf`](./config/tmp-scratch.conf) (or the deployment's copy
+in `$DEPLOY_DIR`, or environment variables of the same names):
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `TMP_SCRATCH_ROOT` | `/tmp/claude-<uid>` | the only root the mover acts on |
+| `TMP_ARCHIVE_DIR` | `$TEAM_DIR/tmp-archive` | where dead sessions' scratch goes; inside the run dir it is removed with it by `reset.sh` |
+| `TMP_ASIDE_DIR` | `$TEAM_DIR/tmp-aside` | where roles set scratch aside, as `<role>/<entry>/` |
+| `TMP_MOVER_PROJECTS_DIR`, `TMP_MOVER_SESSIONS_DIR` | `~/.claude/projects`, `~/.claude/sessions` | Claude Code's transcripts and live session records |
+| `TMP_MOVER_NOTES` | `tasks/`, `$TEAM_DIR`, `$TEAM_DIR/handoff` | notes whose mention of a scratchpad keeps it |
+| `TMP_MOVER_MIN_AGE_H` | 24 | hours a session must have been idle |
+| `TMP_MOVER_MAX_ARCHIVE_PCT` | 84 | no move takes the archive's file system to this used percentage |
+| `ASIDE_RETENTION_DAYS`, `ASIDE_RETENTION_GRACE_H` | 7, 24 | age before the ask; hours between the ask and the removal |
+| `ASIDE_RETENTION_ASK_MAX_CHARS` | 3000 | a longer ask names a list file instead |
+
+The watchdog's side is set in its environment: `DTW_MOVER` (empty disables the
+mover), `DTW_MOVER_TIMEOUT`, `DTW_PERSIST_S` (7200) and `DTW_PERSIST_TO` (who gets
+the task when a band is held; default the orchestrator), the `DTW_TMP_*_PCT` bands,
+and `DTW_TMP_QUOTA_DF_PCT` (80), the `df` percentage at which a quota that cannot
+be read is taken to be full.
 
 ### Nightly memory consolidation (dreaming)
 
@@ -1144,7 +1200,8 @@ claude-orchestrator/
 ├── RULES-IN-FORCE.example.md # template for the standing-rules card
 ├── .claude/settings.json     # deny-list (hook wiring example: docs/STANDING-RULES.md)
 ├── config/                   # shipped defaults: mcp-roles.conf, memory-cap.conf, clear-at-dispatch.roles,
-│                             # outbound gate lists, privacy lists (a deployment overrides them in $DEPLOY_DIR)
+│                             # tmp-scratch.conf, outbound gate lists, privacy lists (a deployment overrides
+│                             # them in $DEPLOY_DIR)
 ├── plugins/team-bus/         # the bus follower as a Claude Code plugin monitor
 ├── roles/                    # one prompt per role (incl. integrator, communicator)
 │   └── _TEMPLATE.md          # for orchestrator-authored ad-hoc roles
@@ -1175,6 +1232,7 @@ claude-orchestrator/
 │   ├── dispatch.sh role-digest.sh status-line.sh role-cap-exec.sh
 │   ├── verify-unit.sh check-scope.sh preflight-deploy.sh rotate-team-logs.sh
 │   ├── usage-wait-check.sh   # roles still in a usage wait (after an account switch)
+│   ├── tmp-scratch-mover.py aside-retention.py   # /tmp scratch to an archive; its retention
 │   └── team-status.sh team-watch.sh team-broadcast.sh team-logs.sh inbox.sh
 └── .team-<run-id>/           # transient per-run: ledger, briefs, active record, logs
 ```

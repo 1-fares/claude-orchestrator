@@ -6,11 +6,11 @@
 # This gate is what heavy-work launchers (full local test-suite runs, ETL containers,
 # builds) consult so they DO NOT launch when the host is already near either band.
 #
-# It is self-sufficient and lightweight (no jq/python/tmux): it reads /proc/meminfo and
-# df LIVE — so it protects even if the watchdog daemons are down — AND honors a
-# watchdog's marker if present. Shares the bands with the watchdogs via
-# bin/lib/host-ram.sh and bin/lib/disk-tmp.sh, so "blocks" and "alerts" use the same
-# thresholds.
+# It is self-sufficient and lightweight (no jq/tmux; python3 only for this uid's /tmp quota,
+# bounded at 5 s): it reads /proc/meminfo, df and the quota LIVE, so it protects even if the
+# watchdog daemons are down, AND honors a watchdog's marker if present. Shares the bands
+# with the watchdogs via bin/lib/host-ram.sh and bin/lib/disk-tmp.sh, so "blocks" and
+# "alerts" use the same thresholds.
 #
 # Usage:
 #   bin/gates/heavy-work-gate.sh [--label "<what>"]    # exit 0 = OK to run; nonzero = REFUSE
@@ -44,7 +44,7 @@ RAM_MARKER="${HRW_MARKER:-${HRW_HEALTH_DIR:-${TEAM_DIR:-.}/health}/host-ram-low.
 if [ "$band" = "OK" ] && [ -f "$RAM_MARKER" ]; then band="WARN(marker)"; fi
 
 # --- disk/tmp band (EDQUOT guard) ---
-root_pct="$(fs_used_pct /)"; tmp_pct="$(fs_used_pct /tmp)"
+root_pct="$(fs_used_pct /)"; tmp_pct="$(tmp_used_pct /tmp)"   # /tmp: max(df, this uid's quota used%), refuse BEFORE EDQUOT
 dt_band="$(disk_tmp_band "${root_pct:-0}" "${tmp_pct:-0}")"   # FREEZE | WARN | "" — single-sourced with the watchdog
 [ -n "$dt_band" ] || dt_band="OK"
 DT_MARKER="${DTW_MARKER:-${DTW_HEALTH_DIR:-${TEAM_DIR:-.}/health}/host-disk-tmp-low.md}"
@@ -59,7 +59,7 @@ if [ "$band" != "OK" ]; then
   exit 1
 fi
 if [ "$dt_band" != "OK" ]; then
-  echo "heavy-work-gate: REFUSE ${LABEL} — / ${root_pct:-?}% used, /tmp ${tmp_pct:-?}% used (band ${dt_band})." >&2
+  echo "heavy-work-gate: REFUSE ${LABEL} — / ${root_pct:-?}% used, /tmp ${tmp_pct:-?}% of the binding limit (uid quota or tmpfs) (band ${dt_band})." >&2
   echo "The host is near the disk/tmp band (a /tmp tmpfs quota filled by stale puppeteer/jest/mongo-mem" >&2
   echo "scratch breaks writes with EDQUOT while / still has space). Heavy work is the big /tmp-scratch" >&2
   echo "producer. Reclaim first (docker volume/image prune of UNUSED only; clear stale /tmp scratch" >&2

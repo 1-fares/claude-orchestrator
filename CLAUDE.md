@@ -253,11 +253,17 @@ Detail for each entry: the README section named, a doc, or the script header.
   `bin/permission-mode-watchdog.sh` (holds the launch permission mode; README
   "Safety and unattended running"), `bin/host-ram-watchdog.sh` and
   `bin/disk-tmp-watchdog.sh` (host guards; the latter runs
-  `bin/rotate-team-logs.sh`), `bin/chrome-supervisor.sh` (un-wedges a role hung
-  on a chrome-devtools MCP call), `bin/observer.sh` (model-backed adviser and
-  auditor; recommends, never acts; README "The observer audit").
+  `bin/rotate-team-logs.sh` and, when `/tmp` fills, `bin/tmp-scratch-mover.py`;
+  README "/tmp scratch and archive retention"), `bin/chrome-supervisor.sh`
+  (un-wedges a role hung on a chrome-devtools MCP call), `bin/observer.sh`
+  (model-backed adviser and auditor; recommends, never acts; README "The
+  observer audit").
 - `bin/gates/heavy-work-gate.sh [--label X]`: exits 1 while host RAM or disk/tmp
   headroom is in a warn or freeze band; run it before heavy local work.
+- `bin/aside-retention.py [--ask] [--delete]` (cron) and `keep <entry>`: asks the
+  owner of scratch archived or set aside over a week ago once, and with `--delete`
+  removes what nobody claimed within a day. Scratch a role sets aside by hand goes
+  under `$TEAM_DIR/tmp-aside/<role>/`, where this covers it.
 - `bin/heavy-run.sh --label '<what>' -- <command>` (and `--status`; `--solo`
   holds every slot, for timing measurements): runs a test
   suite, headless browser or image build in a team-wide slot once memory, load

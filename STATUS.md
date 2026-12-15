@@ -103,6 +103,13 @@ poller if one dies.
   the run logs). `bin/gates/heavy-work-gate.sh` reads their bands; the heavy-run
   queue (`bin/heavy-run.sh`) asks it before each run, and a role or a brief's
   `verify:` line can call it before heavy local work.
+  `/tmp` is measured against the user's quota as well as `df`.
+- `/tmp` scratch: when `/tmp` trips its band the disk/tmp guard starts
+  `bin/tmp-scratch-mover.py`, which moves dead sessions' scratch to an archive and
+  never deletes; a band held two hours becomes one task for the orchestrator.
+  `bin/aside-retention.py` (cron) asks each owner once about old archived or
+  set-aside scratch; removal is opt-in (`--delete`). The mover needs `lsof` and
+  Linux's `/proc`; without `lsof` it moves nothing.
 
 **Tiered model policy + token economy.** `model_for()` is a judgment-density tier
 table (top tier for orchestrator / communicator / reviewers / testers /
