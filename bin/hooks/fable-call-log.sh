@@ -3,14 +3,12 @@
 # daily cap. Post: append the log line automatically so logging cannot be forgotten.
 . "$(dirname "$0")/hooks-common.sh"
 input="$(cat)"
-read -r ev model cls purpose <<<"$(printf '%s' "$input" | python3 -c '
-import sys,json,re
-d=json.load(sys.stdin); t=d.get("tool_input",{})
-ev=d.get("hook_event_name",""); model=str(t.get("model","")).lower()
-p=str(t.get("prompt",""))
-m=re.match(r"\s*(CLASS-[1-4])", p); cls=m.group(1) if m else "CLASS-?"
-purpose=re.sub(r"\s+"," ",p)[:90].replace("|"," ")
-print(ev, model or "-", cls, purpose)' 2>/dev/null)"
+# The fields come from bin/lib/fable_call_log.py through hook_py: a read that fails refuses. Before, a python failure
+# left the model empty and every call was allowed and not logged.
+. "$(dirname "$0")/../lib/hook-py.sh" 2>/dev/null \
+  || { echo "BLOCKED (Fable call log): bin/lib/hook-py.sh is missing; refused (fail closed)." >&2; exit 2; }
+_fc="$(printf '%s' "$input" | hook_py "Fable call log" 8 "$(dirname "$0")/../lib/fable_call_log.py")" || exit 2
+read -r ev model cls purpose <<<"$_fc"
 case "$model" in fable|claude-fable*) ;; *) exit 0 ;; esac
 mkdir -p "$(dirname "$_fable_log")" 2>/dev/null
 if [ "$ev" = "PreToolUse" ]; then

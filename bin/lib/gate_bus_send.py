@@ -19,7 +19,8 @@ bin/dispatch.sh, which clears and re-briefs a role at a unit boundary and otherw
 rule in a prompt ("dispatch only through the script") is read and not applied under pressure; this makes it the path.
 
 The role is $TEAM_ROLE (the launcher exports it for every role; hooks inherit it), else the first ancestor pid listed
-in $TEAM_DIR/active. No role: not a team session, allowed. Fails open (exit 0) on malformed input or an internal error.
+in $TEAM_DIR/active. No role: not a team session, allowed. Fails open on malformed input or an internal error: exit 3 with the reason on
+stderr, which the hook allows and writes to the fail-open log.
 """
 import json
 import os
@@ -278,5 +279,6 @@ def main():
 if __name__ == "__main__":
     try:
         sys.exit(main())
-    except Exception:  # noqa: BLE001 -- fail open: an accident guard must not stop the session
-        sys.exit(0)
+    except Exception as e:  # noqa: BLE001 -- fail open: an accident guard must not stop the session; the hook logs it
+        sys.stderr.write("%s: %s\n" % (type(e).__name__, e))
+        sys.exit(3)

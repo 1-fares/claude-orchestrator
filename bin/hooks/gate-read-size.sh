@@ -3,9 +3,14 @@
 # lines is refused with the alternative. Roles in the product trees are not gated; binary files are never gated.
 . "$(dirname "$0")/hooks-common.sh"
 input="$(cat)"
-cwd="$(printf '%s' "$input" | python3 -c 'import sys,json; d=json.load(sys.stdin); print(d.get("cwd",""))' 2>/dev/null)"
+# The fields come from bin/lib/gate_read_size.py through hook_py: a read that fails refuses. Before, a python failure
+# left them empty and the hook fell through to its exit 0, so every read was allowed.
+. "$(dirname "$0")/../lib/hook-py.sh" 2>/dev/null \
+  || { echo "BLOCKED (read-size gate): bin/lib/hook-py.sh is missing; refused (fail closed)." >&2; exit 2; }
+_rs="$(printf '%s' "$input" | hook_py "read-size gate" 8 "$(dirname "$0")/../lib/gate_read_size.py")" || exit 2
+cwd="${_rs%%$'\n'*}"
 [ "$cwd" = "$_repo" ] || exit 0
-read -r off lim fp <<<"$(printf '%s' "$input" | python3 -c 'import sys,json; d=json.load(sys.stdin); t=d.get("tool_input",{}); print(t.get("offset","-"), t.get("limit","-"), t.get("file_path",""))' 2>/dev/null)"
+read -r off lim fp <<<"${_rs#*$'\n'}"
 [ -n "$fp" ] && [ -f "$fp" ] || exit 0
 [ "$off" != "-" ] || [ "$lim" != "-" ] && exit 0
 # Images and PDFs are rendered, not paged: newlines in their bytes are not lines (a small PNG counted as 278).

@@ -65,6 +65,16 @@ blocked && ok "decision=block" || no "not blocked: $(cat "$W/out" "$W/err")"
   && ok "the reason names the arm command for this role" || no "reason: $(cat "$W/out")"
 /usr/bin/grep -q 'rolex BLOCK reader=none' "$LOGF" && ok "logged" || no "no log line"
 
+echo "== 1b. the block holds when the python that prints its JSON fails =="
+# fakepy <dir> <rc> <glob>: a python3 that exits <rc> with no output when its arguments match <glob>, else the real one
+fakepy() { mkdir -p "$1"; printf '#!/usr/bin/env bash\ncase "$*" in %s) exit %s ;; esac\nexec %q "$@"\n' "$3" "$2" "$(command -v python3)" > "$1/python3"; chmod +x "$1/python3"; }
+for k in 1 0; do
+  fakepy "$W/fk$k" "$k" '*decision*block*'
+  run_hook '{"stop_hook_active":false}' PATH="$W/fk$k:$PATH"
+  [ "$rc" = 2 ] && /usr/bin/grep -q 'not armed' "$W/err" && ok "the JSON python exits $k with no output: exit 2, the reason on stderr" \
+    || no "JSON python exit $k: rc=$rc out=$(cat "$W/out") err=$(head -c 200 "$W/err")"
+done
+
 echo "== 2. reader armed: allow =="
 # ONE process holds the reader lock (flock(1) would fork a sleep that outlives a kill of flock)
 ( exec 9>"$BUS_INBOX_DIR/rolex.lock.reader"; flock 9; exec sleep 600 ) >/dev/null 2>&1 & RD=$!; pids="$pids $RD"; sleep 0.5
