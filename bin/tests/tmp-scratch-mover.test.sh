@@ -114,6 +114,7 @@ run --archive "$R/$PJ/arch-in-root" >/dev/null 2>&1; rc=$?
 [ "$rc" = 2 ] && [ ! -e "$R/$PJ/arch-in-root" ] && ok "an archive inside the root is refused (rc 2)" || no "overlap guard" "rc=$rc"
 if grep -nE '(^|[^a-z_])(rm|unlink|rmdir|rmtree|removedirs)\(|os\.remove|"rm"|shutil' "$M"; then no "the mover contains a delete call" ""
 else ok "the mover has no rm/unlink/rmtree/os.remove/shutil call"; fi
+[ "$(grep -c 'remove_entry(' "$M")" = 1 ] && grep -q 'checks\.remove_entry(dst, archive, ident)' "$M" && ok "what it can remove is its own copy in the archive, in one place" || no "remove_entry calls" "$(grep -n 'remove_entry(' "$M")"
 d="$(load 'print(m.default_root(m.conf.load(m.REPO)))')"
 [ "$d" = "/tmp/claude-$(id -u)" ] && ok "the default root is /tmp/claude-<uid> for the running uid" || no "default root" "$d"
 # The settings runs act on a root of their own with one dead session (each run asks lsof once per session it would move).
@@ -616,6 +617,38 @@ out="$(run9 "$S9" --apply)"; rc=$?
 [ "$rc" = 0 ] && kept8 12 'its session may be live: .* is from another pid namespace or host' && kept8 13 'its session may be live: .* is from no named pid namespace' \
   && ok "a session whose record is from another pid namespace, or does not say, is kept though no process here has its pid" || no "foreign record" "rc=$rc $out"
 gone8 11 && gone8 14 && ok "control: a record from this namespace whose pid is gone, and no record at all: moves" || no "own dead record" "$out"
+
+echo "== 13. a copy that fails: what stays, what goes, and the record of the attempt"
+mk8 21; mk8 22; mk8 23; mk8 24; mk8 25; FL="$A/.tmp-scratch-mover.failed"; settle
+MB="$W/mvbin"; mkdir -p "$MB"
+# fake mv (-T -- <source> <destination>): copies and fails, with what else MV_FAKE says; the failed list as it is then.
+cat > "$MB/mv" <<'SH'
+#!/bin/sh
+cp "$MV_LIST" "$MV_LIST_THEN" 2>/dev/null
+cp -a "$3" "$4"
+case "$3" in
+  *"$MV_TOUCHED") echo more >> "$3/scratchpad/f.txt" ;;
+  *"$MV_FOREIGN") echo other > "$4/not-from-here" ;;
+esac
+echo "mv: no space left on device" >&2; exit 1
+SH
+chmod +x "$MB/mv"
+out="$(PATH="$MB:$PATH" MV_LIST="$FL" MV_LIST_THEN="$W/list-then" MV_TOUCHED="$(u 22)" MV_FOREIGN="$(u 23)" run8 --apply)"; rc=$?
+[ "$rc" = 3 ] && [ "$(cat "$R8/$PJ/$(u 21)/scratchpad/f.txt")" = "data 21" ] && [ ! -e "$A/$day/$PJ/$(u 21)" ] && grep -q "FAIL '$PJ/$(u 21)': mv rc 1: .*; its incomplete copy was removed; source put back" <<<"$out" \
+  && ok "the incomplete copy of an untouched source is removed, the source is back under its name" || no "partial" "rc=$rc $(grep "$(u 21)" <<<"$out")"
+[ -f "$R8/$PJ/$(u 22)/scratchpad/f.txt" ] && [ -f "$A/$day/$PJ/$(u 22)/scratchpad/f.txt" ] && grep -q "FAIL '$PJ/$(u 22)': .*copy kept at .*: the source is not, or may not be, what it was before; source put back" <<<"$out" \
+  && ok "a source that is no longer as it was: both stay" || no "touched source" "$(grep "$(u 22)" <<<"$out")"
+[ -f "$A/$day/$PJ/$(u 23)/not-from-here" ] && grep -q "FAIL '$PJ/$(u 23)': .*copy kept at .*: it holds something that is not from the source" <<<"$out" \
+  && ok "a copy that holds something else stays" || no "foreign file" "$(grep "$(u 23)" <<<"$out")"
+grep -q "^$PJ	$(u 25)	$day	copying\$" "$W/list-then" && ok "the attempt is on record before the copy starts" || no "attempt record" "$(tail -3 "$W/list-then")"
+settle; out="$(run8 --apply)"   # the put-back set the ctime of each
+[ "$(grep -c "SKIP '$PJ/eeee002[1-5]-.*': an earlier move failed ($day" <<<"$out")" = 5 ] && ok "none of them is tried again" || no "retried" "$(grep eeee002 <<<"$out")"
+mk8 26; settle; out="$(run8 --apply)"
+gone8 26 && grep -q "^$PJ	$(u 26)	$day	done\$" "$FL" && [ "$(load 'r = m.read_failed(sys.argv[2]); print((sys.argv[3], sys.argv[4]) in r, (sys.argv[3], sys.argv[5]) in r)' "$FL" "$PJ" "$(u 26)" "$(u 21)")" = "False True" ] \
+  && ok "control: a copy that succeeds closes its record" || no "done record" "$(grep "$(u 26)" "$FL") $(grep "$(u 26)" <<<"$out")"
+mk8 27; settle; chmod 400 "$FL"; out="$(run8 --apply)"; chmod 600 "$FL"
+if [ "$(id -u)" = 0 ]; then ok "root writes any file: the unwritable record is not tested here"
+else kept8 27 "the attempt cannot be recorded in $FL (after the rename; put back)" && ok "an attempt that cannot be recorded is not made" || no "no record no copy" "$(grep "$(u 27)" <<<"$out")"; fi
 
 printf '\ntmp-scratch-mover: %d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ] && [ "$pass" -gt 0 ]

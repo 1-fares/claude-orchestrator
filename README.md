@@ -1048,7 +1048,7 @@ fail. Three parts deal with that:
   a user quota on the mount it is `df` alone.
 - **The mover.** When `/tmp` enters WARN or FREEZE the watchdog starts
   [`bin/tmp-scratch-mover.py --apply`](./bin/tmp-scratch-mover.py), which moves the
-  scratch of dead sessions to an archive on disk and never deletes. Where `/tmp` is
+  scratch of dead sessions to an archive on disk and never deletes any. Where `/tmp` is
   part of the root file system it refuses to run: a move there would free nothing.
   A session moves only when its transcript is a day old, nothing in it was written
   for as long, and no process, open file, live session (its record or its

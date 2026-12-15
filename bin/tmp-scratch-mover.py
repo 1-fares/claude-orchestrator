@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Move dead Claude Code session scratch out of /tmp, into an archive; never delete.
+"""Move dead Claude Code session scratch out of /tmp, into an archive; never delete any.
 
 WHY. Claude Code keeps every session's scratchpad and task output under /tmp/claude-<uid>/<project>/<session>/ and
 nothing removes it when the session ends. When /tmp is a tmpfs, and more so one with a per-user quota, the scratch of
@@ -49,18 +49,24 @@ LIMITS. Processes of other users, a container that mounts a directory above the 
 than docker are not seen.
 
 Each check runs again immediately before the move and once more after the rename described below, the mounts last.
-A mode-000 directory inside is set u+rwx first (a cross-filesystem mv can neither copy nor remove it otherwise); if the session is then skipped, the old modes are put back.
+A mode-000 directory inside is set u+rwx first (a cross-filesystem mv can neither copy nor remove it otherwise); if
+the session is then skipped, the old modes are put back.
 
-NEVER DELETES. No delete call exists in this file. Before anything is copied: every entry must be owned by this uid
+NEVER DELETES SCRATCH. The one thing it removes is its own incomplete copy, see below. Before anything is copied: every entry must be owned by this uid
 and readable (so the copy cannot fail part-way), and the archive filesystem must stay below --max-archive-pct. Then
 the session is renamed on its own filesystem to <project>/.tsm-moving.<session>, so nothing can create a file under
 its path during the copy, the holders are checked again on that name, and `mv -T -- <quarantine> <dst>` copies it
 (GNU mv clears the source only after the whole copy succeeded). Every rename refuses to replace an existing directory
 (renameat2 RENAME_NOREPLACE). Both paths are built from the literal listed names; the source is checked by realpath to
-sit directly under the root, the destination parent to be a real archive dir, the destination not to exist. A failed
-or interrupted move is put back under its own name, recorded in <archive>/.tmp-scratch-mover.failed and never retried
-by itself (the partial copy stays for the owner). An archived directory gets one file more, .tmp-scratch-mover, with the
-time and the place it came from; the retention touches nothing in the archive without it. Pruning the archive is bin/aside-retention.py's job, not this one's.
+sit directly under the root, the destination parent to be a real archive dir, the destination not to exist. The
+attempt is written to <archive>/.tmp-scratch-mover.failed before the copy starts (no record, no copy) and closed by a
+line "done" after it. A failed or interrupted move is put back under its own name and never retried by itself: the
+record stands. When mv fails, for example on a disk that fills, the incomplete copy is removed, so that it does not
+keep the disk full, provided every entry of the source still has the inode, size, mode and mtime it had before and the
+copy holds no name that the source lacks; otherwise both stay for the owner. So does the copy of a killed run.
+
+An archived directory gets one file more, .tmp-scratch-mover, with the time and the place it came from; the retention
+touches nothing in the archive without it. Pruning the archive is bin/aside-retention.py's job, not this one's.
 
 LOG. One line per move and per skip (with the referencing pid and what it matched) to --log and to stdout.
 
@@ -297,11 +303,46 @@ def read_failed(path):
         with open(path, encoding="utf-8", errors="surrogateescape") as f:
             for line in f:
                 parts = line.rstrip("\n").split("\t")
-                if len(parts) >= 3:
+                if len(parts) >= 4 and parts[3] == "done":
+                    out.pop((parts[0], parts[1]), None)
+                elif len(parts) >= 3:
                     out[(parts[0], parts[1])] = parts[2]
     except OSError:
         pass
     return out
+
+
+def tree_state(top):
+    """{relative path: mode, size, mtime, inode and link target} of top and everything in it. Raises OSError."""
+    def stop(e):
+        raise e
+    out = {}
+    for dp, dns, fns in os.walk(top, onerror=stop):
+        for p in ([dp] if dp == top else []) + [os.path.join(dp, n) for n in dns + fns]:
+            st = os.lstat(p)
+            out[os.path.relpath(p, top)] = (st.st_mode, st.st_size, st.st_mtime_ns, st.st_ino,
+                                            os.readlink(p) if stat.S_ISLNK(st.st_mode) else None)
+    return out
+
+
+def drop_partial(dst, archive, src, before, uid):
+    """Remove what a failed mv of src left at dst; returns what to log. dst did not exist when mv started. `before` is
+    the tree_state of src from then, None when it could not be read."""
+    if not os.path.lexists(dst):
+        return "nothing was copied"
+    kept = f"copy kept at {dst!r}: "
+    try:
+        if before is None or tree_state(src) != before:
+            return kept + "the source is not, or may not be, what it was before"
+        if os.lstat(dst).st_uid != uid or not set(tree_state(dst)) <= set(before):
+            return kept + "it holds something that is not from the source"
+        ident = checks.ident_tuple(dst)
+        if ident is None:
+            return kept + "its file system records no creation time to know it by"
+        checks.remove_entry(dst, archive, ident)
+    except (OSError, checks.Changed) as e:
+        return kept + f"it cannot be checked or removed ({e})"
+    return "its incomplete copy was removed"
 
 
 def size_bytes(top):
@@ -598,12 +639,19 @@ def main(argv):
     failed_before = read_failed(failed_path)
 
     def mark_failed(project, session, why):
+        """One line in the failed list, on the disk when this returns True. "done" takes the session off it again."""
         failed_before[(project, session)] = day
+        if why == "done":
+            del failed_before[(project, session)]
         try:
             with open(failed_path, "a", encoding="utf-8", errors="surrogateescape") as f:
                 f.write(f"{project}\t{session}\t{day}\t{why}\n")
+                f.flush()
+                os.fsync(f.fileno())
         except OSError as e:
-            log(f"WARN cannot record the failure in {failed_path!r}: {e.strerror}")
+            log(f"WARN cannot record {why!r} for {project + '/' + session!r} in {failed_path!r}: {e.strerror}")
+            return False
+        return True
 
     moved = skipped = failed = 0
     moved_bytes = 0
@@ -853,8 +901,20 @@ def main(argv):
                     holder = problem or why_not(
                         procs_now, path=qp,
                         mtime_only=[qp] + [qp + d[len(src):] for d, _m in changed if d == src or d.startswith(src + "/")])
-                holder = holder or checks.mount_reason(qp, procs_now)
+                before, recorded = None, False
+                if not holder and os.path.lexists(dst):
+                    holder = f"destination exists {dst!r}"
+                if not holder:
+                    try:
+                        before = tree_state(qp)
+                    except OSError:
+                        pass   # then the copy stays if mv fails
+                    recorded = mark_failed(project, session, "copying")
+                    holder = (checks.mount_reason(qp, procs_now) if recorded
+                              else f"the attempt cannot be recorded in {failed_path}")
                 if holder:
+                    if recorded:
+                        mark_failed(project, session, "done")
                     try:
                         rename_noreplace(qp, src)
                         restore_modes(changed)
@@ -869,21 +929,21 @@ def main(argv):
                 r = subprocess.run(["mv", "-T", "--", qp, dst], stdin=subprocess.DEVNULL, capture_output=True)
                 if r.returncode != 0:
                     err = r.stderr.decode("utf-8", "replace").strip().replace("\n", " | ")[:300]
-                    back = ""
+                    back = "; " + drop_partial(dst, archive, qp, before, a.uid)
                     if os.path.lexists(qp) and not os.path.lexists(src):
                         try:
                             rename_noreplace(qp, src)
                             restore_modes(changed)
-                            back = "; source put back"
+                            back += "; source put back"
                         except OSError as e:
-                            back = f"; put-back failed ({e.strerror}), source at {qp!r}"
+                            back += f"; put-back failed ({e.strerror}), source at {qp!r}"
                     mark_failed(project, session, f"mv rc {r.returncode}")
-                    log(f"FAIL {label!r}: mv rc {r.returncode}: {err}{back}; partial copy kept at {dst!r}; "
-                        "not retried (recorded in the failed list)")
+                    log(f"FAIL {label!r}: mv rc {r.returncode}: {err}{back}; not retried (recorded in the failed list)")
                     failed += 1
                     continue
                 moved += 1
                 moved_bytes += nbytes
+                mark_failed(project, session, "done")
                 try:
                     checks.mark(dst, f"moved {now_z()} from {src}")
                 except OSError as e:

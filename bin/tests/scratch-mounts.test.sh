@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # scratch-mounts.test.sh: bin/tmp-scratch-mover.py and bin/aside-retention.py leave a directory alone while something is
 # mounted in it or a mount elsewhere shows a part of it (bin/lib/scratch_checks.py, mount_reason). Moving or removing
-# it would delete the mounted files themselves.
+# it would delete the mounted files themselves. And the mover on an archive disk that fills during a copy.
 #
 # Every mount is made in a mount and pid namespace of this test's own (unshare), on a throwaway directory of
 # bin/tests/lib/with-scratch.py, and ends with it. Root and archive are two tmpfs mounts there.
@@ -114,6 +114,16 @@ m.checks.mount_reason = reason' --delete)"
 [ -f "$D/late-4f1c/sp/data/p" ] && [ "$(cat "$W/v2/vol/p")" = precious ] && grep -q "SKIP $D/late-4f1c: changed after the check: something is mounted in it" <<<"$out" \
   && ok "a mount made after the check is seen just before the removal" || no "late mount" "$(grep late <<<"$out")"
 kill "$nspid" 2>/dev/null
+
+echo "== 3. an archive that another writer fills during the copy"
+A3="$W/small"; mkdir "$A3"; mount -t tmpfs -o size=3m none "$A3"
+for e in big-4f1c next-4f1c; do mkdir -p "$R/$PJ/$e/sp"; echo "data $e" > "$R/$PJ/$e/sp/f"; : > "$W/projects/$PJ/$e.jsonl"; touch -d '3 days ago' "$W/projects/$PJ/$e.jsonl"; done
+head -c 5000000 /dev/zero > "$R/$PJ/big-4f1c/sp/blob"; sleep 1.5
+out="$(A="$A3" mover 'm.fs_used_pct_after = lambda p, n: 1.0' --apply)"; rc=$?
+[ "$rc" = 3 ] && [ "$(stat -c %s "$R/$PJ/big-4f1c/sp/blob")" = 5000000 ] && [ ! -e "$A3/$day/$PJ/big-4f1c" ] && grep -q "FAIL '$PJ/big-4f1c': mv rc 1: .*No space left on device.*; its incomplete copy was removed; source put back" <<<"$out" \
+  && ok "the source is whole and back, the incomplete copy is gone" || no "disk full" "rc=$rc $out"
+[ "$(cat "$A3/$day/$PJ/next-4f1c/sp/f")" = "data next-4f1c" ] && [ "$(df --output=pcent "$A3" | tail -1 | tr -dc 0-9)" -lt 50 ] && ok "so the disk has room again, and the next session moved" || no "after disk full" "$(df "$A3") $out"
+grep -q "^$PJ	big-4f1c	$day	mv rc 1\$" "$A3/.tmp-scratch-mover.failed" && ok "the failure is recorded" || no "failure record" "$(cat "$A3/.tmp-scratch-mover.failed")"
 
 printf '\nscratch-mounts: %d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ] && [ "$pass" -gt 0 ]
