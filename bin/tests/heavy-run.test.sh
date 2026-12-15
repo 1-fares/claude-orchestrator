@@ -12,7 +12,8 @@
 #   10: the host band gate (bin/gates/heavy-work-gate.sh), asked at admission only, its reason in the queue and in
 #   --status, HEAVY_BAND_GATE=0, the real gate forced both ways by its own thresholds.
 #   11: the role name in reports. 12: the run dir found without TEAM_DIR, and the config file chosen, in a copy of
-#   the clone.
+#   the clone. 13: the queue file: a lone waiter leaves no line when admitted or when it gives up; a line of the run
+#   that holds a slot (pid and start time) does not hold a later run back; an empty queue file means no waiters.
 # Host memory, load and bands come from files and a stub (HEAVY_RUN_MEMINFO, HEAVY_RUN_LOADAVG, HEAVY_RUN_BAND_GATE),
 # reports go to a file (HEAVY_RUN_REPORT_CMD), so nothing depends on the real host. Scratch at one literal path,
 # removed at entry and exit: do not run two copies at once. Every signal goes to a process this test started (the
@@ -480,6 +481,55 @@ printf 'HEAVY_SLOTS=5\n' > "$C/site/heavy-runs.conf"
 slots() { env -u HEAVY_RUN_CONF -u DEPLOY_DIR TEAM_DIR="$C/.team-r100" "$@" bash "$C/bin/heavy-run.sh" --status 2>&1 | sed -n 's/^policy: \([0-9]*\) slots;.*/\1/p'; }
 ck "12f. the config: local/ when readable, \$DEPLOY_DIR/, else config/, and HEAVY_RUN_CONF first (as the gate reads it)" \
    "$(slots) $(slots DEPLOY_DIR=site) $(slots DEPLOY_DIR=none) $(slots HEAVY_RUN_CONF="$C/site/heavy-runs.conf" DEPLOY_DIR=none)" "4 5 3 5"
+
+echo "13. the queue: a lone waiter leaves no line when admitted or when it gives up; a holder's line holds nobody back"
+mkconf 1 0 off; mem 9000; lo 0.50
+pst() { sed 's/.*) //' "/proc/$1/stat" | cut -d' ' -f20; }   # the start time (stat field 22) of a pid
+"$HR" --label H13 -- $(job h13 3) 2>/dev/null & rh=$!; mine+=("$rh")
+waitfor "[ -s $T/h13.t ]"
+"$HR" --label LONE13 -- $(job lone13 3) 2>/dev/null & rl=$!; mine+=("$rl")
+sleep 0.4
+ck "PRECONDITION: the lone waiter is the only line in the queue" \
+   "$(grep -c . "$T/locks/heavy-run.queue") $(grep -c "^key=[0-9]* pid=$rl " "$T/locks/heavy-run.queue")" "1 1"
+waitfor "[ -s $T/lone13.t ]"; sleep 0.3
+ck "13a. the lone waiter, admitted, has no line of its own in the queue file while it holds the slot" \
+   "$(grep -c "^key=[0-9]* pid=$rl " "$T/locks/heavy-run.queue")" 0
+wait "$rh" "$rl"
+mkconf 2 0 off
+"$HR" --label A13 -- $(job a13 4) 2>/dev/null & ra=$!; mine+=("$ra")
+waitfor "[ -s $T/a13.t ]"
+( flock -w 5 9 && printf 'key=1 pid=%s start=%s who=test since=x state=planted label=A13\n' "$ra" "$(pst "$ra")" > "$T/locks/heavy-run.queue" ) 9>>"$T/locks/heavy-run.admit"
+st="$("$HR" --status)"
+ck "PRECONDITION: the planted line is live and names the slot holder" \
+   "$(grep -c "^  pid=$ra .*label=A13$" <<<"$st") $(grep -c "^slot 1: holder pid=$ra start=$(pst "$ra") " <<<"$st")" "1 1"
+"$HR" --label B13 --max-wait 2 -- $(job b13 0) 2> "$T/b13.err"; rcb=$?
+ck "13b. a queue line of the run that holds a slot is not counted ahead: the next run takes the free slot at once" \
+   "$rcb $([ -s "$T/b13.t" ] && echo ran || echo never) $(grep -c 'queued behind' "$T/b13.err")" "0 ran 0"
+wait "$ra"
+"$HR" --label A13e -- $(job a13e 4) 2>/dev/null & ra=$!; mine+=("$ra")
+waitfor "[ -s $T/a13e.t ]"
+sleep 30 & q=$!; mine+=("$q")
+stq=$(pst "$q")
+printf 'holder pid=%s start=%s who=test since=x since_s=1 slot=1 label=A13e\n' "$q" "$((stq + 1))" > "$T/locks/heavy-run.slot1/holder"
+( flock -w 5 9 && printf 'key=1 pid=%s start=%s who=test since=x state=planted label=Q13e\n' "$q" "$stq" > "$T/locks/heavy-run.queue" ) 9>>"$T/locks/heavy-run.admit"
+st="$("$HR" --status)"
+ck "PRECONDITION: the planted waiter Q is live and the slot-1 holder line names its pid with another start time" \
+   "$(grep -c "^  pid=$q .*label=Q13e$" <<<"$st") $(grep -c "^slot 1: holder pid=$q start=$((stq + 1)) " <<<"$st")" "1 1"
+"$HR" --label C13e --max-wait 1 -- $(job c13e 0) 2> "$T/c13e.err"; rcc=$?
+ck "13c. pid reuse: a holder line with the same pid but another start time does not hide a real earlier waiter" \
+   "$rcc $([ -e "$T/c13e.t" ] && echo ran || echo never) $(grep -c 'heavy-run: waiting, queued behind 1 earlier waiter' "$T/c13e.err")" "75 never 1"
+kill -TERM "$q"; wait "$q" 2>/dev/null; wait "$ra"
+mkconf 1 0 off
+"$HR" --label H13d -- $(job h13d 3) 2>/dev/null & rh=$!; mine+=("$rh")
+waitfor "[ -s $T/h13d.t ]"
+( flock -w 5 9 && : > "$T/locks/heavy-run.queue" ) 9>>"$T/locks/heavy-run.admit"
+"$HR" --label GIVEUP13 --max-wait 1 -- $(job giveup13 0) 2>/dev/null; rcg=$?
+ck "13d. a lone waiter that gives up (exit 75) leaves no line in the queue file" \
+   "$rcg $(grep -c . "$T/locks/heavy-run.queue")" "75 0"
+ck "13e. an empty queue file reads as no waiters" \
+   "$(wc -c < "$T/locks/heavy-run.queue") $("$HR" --status | grep -c '^waiting: 0$')" "0 1"
+wait "$rh"
+ck "the slot is free at the end of 13" "$("$HR" --status | tail -1)" "slot: free"
 
 printf '\nheavy-run: %d checks, %s\n' "$n" "$([ "$fail" = 0 ] && echo 'all ok' || echo 'FAILURES above')"
 exit "$fail"

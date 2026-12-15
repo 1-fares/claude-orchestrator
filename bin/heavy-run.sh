@@ -13,7 +13,8 @@
 # A run starts when all of these hold; otherwise it waits:
 #   - a slot is free. Slot <i> is a kernel flock on the directory $LDIR/heavy-run.slot<i>, so the kernel frees it when
 #     the holder ends, killed included; the file `holder` in it only names the holder, so emptying it frees nothing;
-#   - no live waiter queued before it (first come, first served; the queue is the file $LDIR/heavy-run.queue);
+#   - no live waiter queued before it (first come, first served; the queue is the file $LDIR/heavy-run.queue). A line
+#     whose pid and start time match the holder line of a locked slot is a holder, not a waiter, and is not counted;
 #   - MemAvailable > HEAVY_MIN_AVAIL_MB + HEAVY_RUN_RESERVE_MB for every slot already held;
 #   - with a slot already held, the 1-minute load average <= HEAVY_EXTRA_MAX_LOAD (a first run never waits for CPU);
 #   - with HEAVY_BAND_GATE=1, bin/gates/heavy-work-gate.sh passes (the host RAM and disk/tmp bands). It is asked only
@@ -52,7 +53,7 @@
 # KILL, default 5), HEAVY_RUN_WATCH_POLL_S (directory guard and long-hold check, default 1), HEAVY_RUN_WATCH_LOG.
 set -u
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-case "${1:-}" in -h|--help) sed -n '2,52p' "$0"; exit 0 ;; esac
+case "${1:-}" in -h|--help) sed -n '/^set -u$/q; 2,$p' "$0"; exit 0 ;; esac
 CONF="${HEAVY_RUN_CONF:-}"
 if [ -z "$CONF" ]; then
   CONF="$repo/${DEPLOY_DIR:-local}/heavy-runs.conf"; [ -r "$CONF" ] || CONF="$repo/config/heavy-runs.conf"
@@ -145,7 +146,20 @@ q_put() {   # q_put <our line or empty>: after q_scan, under the lock: write the
   local mine="$1" line out=()
   for line in "${QL[@]}"; do [[ "$line" == *" pid=$$ start=$mystart "* ]] || out+=("$line"); done
   [ -n "$mine" ] && out+=("$mine")
-  { [ "${#out[@]}" -gt 0 ] && printf '%s\n' "${out[@]}" | sort -t '=' -k2,2n; } > "$QUEUE.tmp" && mv -f -- "$QUEUE.tmp" "$QUEUE"
+  # An empty list still writes the file. With `[ -gt 0 ] && printf` the group returned 1 when ours was the only line,
+  # so mv never ran: an admitted lone waiter kept its own line, and later waiters counted it as ahead.
+  { [ "${#out[@]}" = 0 ] || printf '%s\n' "${out[@]}" | sort -t '=' -k2,2n; } > "$QUEUE.tmp" && mv -f -- "$QUEUE.tmp" "$QUEUE"
+}
+held_pids() {   # HPIDS: " <pid>:<start> " of every run that holds a slot now (its holder line, and the slot is locked)
+  local i h; HPIDS=" "
+  for ((i = 1; i <= HEAVY_SLOTS; i++)); do
+    slot_free "$i"; [ $? = 1 ] || continue   # held only; a slot that cannot be checked names no holder
+    h=""; { read -r h < "$SD/holder"; } 2>/dev/null
+    # pid and start time: a killed runner's holder line can outlive it while its slot is still locked (by the
+    # watcher), and a new waiter may get the same pid; only the start time tells them apart. A holder line without
+    # start= (a runner of an older version) matches nothing, so its run's queue line counts as ahead.
+    [[ "$h" =~ ^holder\ pid=([0-9]+)\ start=([0-9]+)\  ]] && HPIDS+="${BASH_REMATCH[1]}:${BASH_REMATCH[2]} "
+  done
 }
 
 status() {
@@ -227,12 +241,19 @@ while :; do
     why="admission lock busy"; rwhy="the admission lock ($ADMIT) stayed busy"
   else
     q_scan
-    ahead=0
+    ahead=0; HPIDS=""
     for line in "${QL[@]}"; do
       [[ "$line" =~ ^key=([0-9]+)\ pid=([0-9]+)\  ]] || continue
       [ "${BASH_REMATCH[2]}" = $$ ] && continue
-      { [ "${BASH_REMATCH[1]}" -lt "$mykey" ] || { [ "${BASH_REMATCH[1]}" = "$mykey" ] && [ "${BASH_REMATCH[2]}" -lt $$ ]; }; } &&
-        ahead=$((ahead + 1))
+      k1="${BASH_REMATCH[1]}"; p1="${BASH_REMATCH[2]}"
+      { [ "$k1" -lt "$mykey" ] || { [ "$k1" = "$mykey" ] && [ "$p1" -lt $$ ]; }; } || continue
+      # An earlier line whose run holds a slot (same pid and start time as the holder line of a locked slot) is not a
+      # waiter: defence in depth for any path that leaves a holder's own queue line. The slots are read only for a
+      # line that would count, so a run with nobody ahead pays nothing.
+      [[ "$line" =~ \ start=([0-9]+)\  ]] || { ahead=$((ahead + 1)); continue; }
+      s1="${BASH_REMATCH[1]}"   # saved: held_pids runs its own regex and overwrites BASH_REMATCH
+      [ -n "$HPIDS" ] || held_pids
+      [[ "$HPIDS" == *" $p1:$s1 "* ]] || ahead=$((ahead + 1))
     done
     if [ "$ahead" -gt 0 ]; then
       why="queued behind $ahead earlier waiter(s)"; rwhy="it stayed queued behind $ahead earlier waiter(s)"
@@ -270,7 +291,7 @@ while :; do
   if [ -z "$why" ]; then   # admitted: the slot is ours; leave the queue while the admission lock is still held
     since=$(date -u +%FT%TZ); since_s=$EPOCHSECONDS
     sdir "$slot"; SDIR="$SD"; held=$(ident "/proc/$$/fd/$fd")
-    printf 'holder pid=%s who=%s since=%s since_s=%s slot=%s label=%s\n' "$$" "$who" "$since" "$since_s" "$slot" "$label" > "$SDIR/holder"
+    printf 'holder pid=%s start=%s who=%s since=%s since_s=%s slot=%s label=%s\n' "$$" "$mystart" "$who" "$since" "$since_s" "$slot" "$label" > "$SDIR/holder"
     { [ -n "$QMINE" ] || [ "$QDEAD" -gt 0 ]; } && q_put ""
     queued=""
     exec {afd}>&- {zfd}<&-; afd=""
@@ -295,7 +316,7 @@ guard() {
   local nfd
   if mkdir -p "$SDIR" && exec {nfd}<"$SDIR" && flock -n "$nfd" && [ "$(ident "/proc/$$/fd/$nfd")" = "$(ident "$SDIR")" ]; then
     exec {fd}<&-; fd=$nfd; held=$(ident "/proc/$$/fd/$fd")
-    printf 'holder pid=%s who=%s since=%s since_s=%s slot=%s label=%s\n' "$$" "$who" "$since" "$since_s" "$slot" "$label" > "$SDIR/holder"
+    printf 'holder pid=%s start=%s who=%s since=%s since_s=%s slot=%s label=%s\n' "$$" "$mystart" "$who" "$since" "$since_s" "$slot" "$label" > "$SDIR/holder"
     echo "heavy-run: the slot directory $SDIR was removed or replaced while held; the slot is held on the new one" >&2
     return 0
   fi
