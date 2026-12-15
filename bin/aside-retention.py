@@ -37,10 +37,11 @@ DELETE IS OPT-IN. Only --delete removes anything; run without it until the repor
 reviewed. With --delete, an entry is removed when, re-checked just before its removal against a state file RE-READ
 from disk: it was asked ASIDE_RETENTION_GRACE_H (24) hours ago or more, it has no claim and no .keep, it is still older
 than ASIDE_RETENTION_DAYS by a fresh stat, it is not a symlink, its real path equals its literal path (no symlinked
-component) and sits strictly inside one of the two real roots, and nothing inside it is unreadable or unremovable (a
-dir without read, write and search permission: the entry is skipped whole, never half removed). Removal walks from
+component) and sits strictly inside one of the two real roots, nothing inside it is unreadable or unremovable (a
+dir without read, write and search permission: the entry is skipped whole, never half removed), nothing is mounted in
+it, and no mount elsewhere shows a part of it. Removal walks from
 the real root one component at a time with O_NOFOLLOW, checks that the entry is the same directory (device, inode
-and creation time) that was checked, and removes it by name under that pinned parent (shutil's fd-based rmtree,
+and creation time) that was checked, checks the mounts again, and removes it by name under that pinned parent (shutil's fd-based rmtree,
 which removes symlinks inside it without following them). A parent swapped for a symlink or another dir after the
 check is refused. Never a wildcard, never a glob. Without --delete the same check prints WOULD DELETE.
 
@@ -73,7 +74,6 @@ import fcntl
 import json
 import os
 import re
-import shutil
 import stat
 import subprocess
 import sys
@@ -84,15 +84,16 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
 
 
-def _load_conf_module():
+def _load_lib(name):
     import importlib.util
-    spec = importlib.util.spec_from_file_location("tmp_scratch_conf", os.path.join(HERE, "lib", "tmp_scratch_conf.py"))
+    spec = importlib.util.spec_from_file_location(name, os.path.join(HERE, "lib", name + ".py"))
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
 
 
-conf = _load_conf_module()
+conf = _load_lib("tmp_scratch_conf")
+checks = _load_lib("scratch_checks")
 SETTINGS = conf.load(REPO)
 DAYS = conf.number(SETTINGS, "ASIDE_RETENTION_DAYS")   # None when the value is bad: main() then refuses to run
 GRACE_H = conf.number(SETTINGS, "ASIDE_RETENTION_GRACE_H")
@@ -132,58 +133,11 @@ def q(path):
     return json.dumps(path) if re.search(r"[\x00-\x1f\x7f|]", path) else path
 
 
-_STATX_BTIME = 0x800          # include/uapi/linux/stat.h
-_AT_FDCWD = -100
-_AT_SYMLINK_NOFOLLOW = 0x100
-_statx_fn = None
-
-
-def btime_ns(name, dir_fd=None):
-    """Creation time of `name` (relative to dir_fd when given), symlink not followed, in nanoseconds; None when the
-    kernel, libc or file system does not report it. Python's os.stat has no birth time on Linux, so this calls statx(2)
-    through libc. ext4 hands a freed inode to the next mkdir, so device:inode alone cannot tell a dir
-    deleted and recreated at the same path from the one that was asked about; its creation time can."""
-    global _statx_fn
-    if os.environ.get("AR_TEST_SEAMS") == "1" and os.environ.get("AR_NO_BTIME") == "1":
-        return None
-    try:
-        import ctypes
-        if _statx_fn is None:
-            _statx_fn = ctypes.CDLL(None, use_errno=True).statx
-            _statx_fn.restype = ctypes.c_int
-            _statx_fn.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_uint, ctypes.c_void_p)
-        buf = ctypes.create_string_buffer(256)   # struct statx is 256 bytes
-        rc = _statx_fn(_AT_FDCWD if dir_fd is None else dir_fd, os.fsencode(name), _AT_SYMLINK_NOFOLLOW,
-                       _STATX_BTIME, buf)
-    except (OSError, AttributeError, ValueError, TypeError):
-        return None
-    if rc != 0:
-        return None
-    mask = int.from_bytes(buf.raw[0:4], "little")
-    if not mask & _STATX_BTIME:
-        return None
-    sec = int.from_bytes(buf.raw[80:88], "little", signed=True)    # stx_btime.tv_sec
-    nsec = int.from_bytes(buf.raw[88:92], "little")                 # stx_btime.tv_nsec
-    if sec <= 0:
-        return None
-    return sec * 10**9 + nsec
-
-
-def ident_tuple(path):
-    """(device, inode, creation time ns) of the directory itself (not followed), or None when any part is missing."""
-    try:
-        st = os.lstat(path)
-    except OSError:
-        return None
-    b = btime_ns(path)
-    return None if b is None else (st.st_dev, st.st_ino, b)
-
-
 def ident_of(path):
     """'device:inode:btime' of the directory itself (not followed), or None. The ask is about this directory: a
     different one put at the same path later (mv, rsync, re-extract, rm and mkdir) was never asked about. None (no creation
     time) is recorded as no identity, and an entry without one is never removed."""
-    t = ident_tuple(path)
+    t = checks.ident_tuple(path)
     return None if t is None else "%d:%d:%d" % t
 
 
@@ -364,43 +318,6 @@ def parse_ts(s):
     except (ValueError, TypeError, OverflowError):
         return None
     return t if t.tzinfo is not None else None
-
-
-class Changed(Exception):
-    """The path changed between the check and the removal."""
-
-
-def remove_entry(path, root, ident):
-    """Remove the entry `path` under `root` (both equal to their real paths when checked). Each component from the
-    root down is opened with O_NOFOLLOW, so a parent swapped for a symlink fails (ELOOP); the entry must still be the
-    directory with device and inode `ident`, so a parent swapped for another dir fails too; the entry is then removed
-    by its name under the pinned parent fd."""
-    parts = os.path.relpath(path, root).split(os.sep)
-    if any(x in ("", ".", "..") for x in parts):
-        raise Changed("not strictly inside %s" % q(root))
-    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
-    try:
-        fd = os.open(root, flags)
-    except OSError as e:
-        raise Changed("the root could not be opened without following a symlink (%s)" % e.__class__.__name__)
-    try:
-        for part in parts[:-1]:
-            try:
-                nfd = os.open(part, flags, dir_fd=fd)
-            except OSError as e:
-                raise Changed("%s is no longer a real directory (%s)" % (q(part), e.__class__.__name__))
-            os.close(fd)
-            fd = nfd
-        name = parts[-1]
-        try:
-            st = os.stat(name, dir_fd=fd, follow_symlinks=False)
-        except OSError as e:
-            raise Changed("the entry is gone (%s)" % e.__class__.__name__)
-        if not stat.S_ISDIR(st.st_mode) or (st.st_dev, st.st_ino, btime_ns(name, dir_fd=fd)) != tuple(ident):
-            raise Changed("the entry is not the directory that was checked")
-        shutil.rmtree(name, dir_fd=fd)
-    finally:
-        os.close(fd)
 
 
 def send(to, text):
@@ -603,7 +520,7 @@ def main(argv):
         except StateUnreadable:
             fresh = None
         info = entries(archive, aside).get(path)
-        ident = ident_tuple(path)   # the directory every later check is about
+        ident = checks.ident_tuple(path)   # the directory every later check is about
         if ident is not None:
             reason = None
         elif os.path.lexists(path):
@@ -632,6 +549,9 @@ def main(argv):
                 reason = "%s: skipped whole, never half removed" % problem
             elif age_now <= DAYS:
                 reason = "no longer older than %d days" % DAYS
+        if reason is None:
+            procs, _unreadable = checks.scan_processes(os.getuid(), os.getpid())
+            reason = checks.mount_reason(path, procs)
         if reason is not None:
             skipped.append((path, reason))
             log("SKIP %s: %s" % (q(path), reason))
@@ -640,10 +560,10 @@ def main(argv):
             log("WOULD DELETE %s (owner %s, %s, asked %s)" % (q(path), owner, human(size), fresh.get("asked_at")))
             continue
         try:
-            remove_entry(path, os.path.realpath(info[0]), ident)
+            checks.remove_entry(path, os.path.realpath(info[0]), ident, procs)
             removed.append((path, size))
             log("DELETED %s (owner %s, %s)" % (q(path), owner, human(size)))
-        except Changed as e:
+        except checks.Changed as e:
             skipped.append((path, "changed after the check: %s; not removed" % e))
             log("SKIP %s: changed after the check: %s; not removed" % (q(path), e))
         except OSError as e:

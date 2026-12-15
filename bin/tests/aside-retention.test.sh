@@ -28,7 +28,7 @@ spec = importlib.util.spec_from_file_location("ar", sys.argv[1]); m = importlib.
 $code
 PY
 }
-[ "$(load 'print(m.btime_ns(sys.argv[2]) is not None)' "$W")" = True ] || { echo "  FAIL the file system of $W reports no creation time, so nothing can be removed there: set TMPDIR to one that does"; exit 1; }
+[ "$(load 'print(m.checks.btime_ns(sys.argv[2]) is not None)' "$W")" = True ] || { echo "  FAIL the file system of $W reports no creation time, so nothing can be removed there: set TMPDIR to one that does"; exit 1; }
 
 buslog="$W/bus.log"; : > "$buslog"
 cat > "$W/fakebus.py" <<PY
@@ -259,16 +259,17 @@ run 2026-12-22T09:00:00 --delete
 : > "$buslog"; AR_NO_BTIME=1 run 2026-12-22T10:00:00 --ask; AR_NO_BTIME=1 run 2026-12-24T07:00:00 --ask --delete
 [ -d "$I/r7" ] && asked implementer "$I/r7" && grep -qF "SKIP $I/r7: no creation time" <<<"$out" && ok "no creation time readable: asked about, never removed, and said so" || no "no btime" "$out"
 mkdir -p "$I/r8"
-d="$(load 'p, root = sys.argv[2:]; d, i, b = m.ident_tuple(p)
+d="$(load 'p, root = sys.argv[2:]; d, i, b = m.checks.ident_tuple(p)
 try:
-    m.remove_entry(p, root, (d, i, b + 1)); print("removed")
-except m.Changed:
+    m.checks.remove_entry(p, root, (d, i, b + 1)); print("removed")
+except m.checks.Changed:
     print("refused", os.path.isdir(p), end=" ")
-m.remove_entry(p, root, (d, i, b)); print(os.path.lexists(p))' "$I/r8" "$A")"
+m.checks.remove_entry(p, root, (d, i, b)); print(os.path.lexists(p))' "$I/r8" "$A")"
 [ "$d" = "refused True False" ] && ok "the removal itself refuses another creation time, and removes the right directory" || no "remove_entry" "$d"
 
 echo "== 9. the script as a whole"
-[ "$(grep -c 'shutil\.rmtree(name, dir_fd=fd)' "$P")" = 1 ] && [ "$(grep -c 'rmtree(' "$P")" = 1 ] && ! grep -qE 'import glob|glob\.[a-z]|os\.remove|os\.unlink|os\.rmdir' "$P" \
+LIB="$repo/bin/lib/scratch_checks.py"
+[ "$(grep -c 'shutil\.rmtree(name, dir_fd=fd)' "$LIB")" = 1 ] && [ "$(cat "$P" "$LIB" | grep -c 'rmtree(')" = 1 ] && ! grep -qE 'import glob|glob\.[a-z]|os\.remove|os\.unlink|os\.rmdir' "$P" "$LIB" \
   && ok "one rmtree, of the entry's name under its pinned parent; no glob, no other removal" || no "removal calls" ""
 [ ! -e "$NOTIFY_SINK" ] && [ ! -e "$WATCH_ALERT_SINK" ] && ok "no notification was sent" || no "notifications" ""
 

@@ -11,7 +11,7 @@ set -uo pipefail
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 if [ "${1:-}" != --scratch ]; then exec python3 -I "$repo/bin/tests/lib/with-scratch.py" tmp-scratch-mover -- bash "$0"; fi
 W="$2"; A="$3"
-M="$repo/bin/tmp-scratch-mover.py"
+M="$repo/bin/tmp-scratch-mover.py"; LIB="$repo/bin/lib/scratch_checks.py"
 pass=0; fail=0
 ok(){ printf '  ok   %s\n' "$1"; pass=$((pass+1)); }
 no(){ printf '  FAIL %s\n       %s\n' "$1" "${2:-}"; fail=$((fail+1)); }
@@ -265,9 +265,9 @@ for s in "$sA:argv, absolute" "$sE:environ" "$sR:argv, relative to the cwd" "$sB
 done
 [ ! -e "$R3/$PJ/$sC" ] && [ -f "$A/$day/$PJ/$sC/scratchpad/f.txt" ] && [ "$rc" = 0 ] \
   && ok "POSITIVE CONTROL: the unreferenced session beside them moves (rc 0)" || no "link control" "rc=$rc $(grep "$sC" <<<"$out")"
-cap="$(load 'blob = b"\0".join(b"/x%d/y" % i for i in range(m._MAX_RESOLVE + 5))
-print(m.resolved_paths(blob, b"/", "cmdline")[1], m.resolved_paths(b"/a/b\0/c/d", b"/", "cmdline")[1])')"
-[ "$cap" = "True False" ] && grep -q 'links past {_MAX_RESOLVE}' "$M" \
+cap="$(load 'blob = b"\0".join(b"/x%d/y" % i for i in range(m.checks._MAX_RESOLVE + 5))
+print(m.checks.resolved_paths(blob, b"/", "cmdline")[1], m.checks.resolved_paths(b"/a/b\0/c/d", b"/", "cmdline")[1])')"
+[ "$cap" = "True False" ] && grep -q 'links past {_MAX_RESOLVE}' "$LIB" \
   && ok "the cap on resolved candidates is reported, and the start line names the process" || no "cap" "$cap"
 
 echo "== 7. names that are not UTF-8, and one entry that raises, never end the run"
