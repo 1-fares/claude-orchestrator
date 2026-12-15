@@ -1,0 +1,24 @@
+
+[38;5;174m ▐[48;5;16m▛███▛█[39m[49m   [1mClaude Code[0m [38;5;246mv2.1.330[39m
+[38;5;174m▝▜[48;5;16m█████[49m█▀[39m  [38;5;246mOpus 5.5 · Claude Ultra[39m
+[38;5;174m ▝▝   ▝▝ [39m  [38;5;246m~/work[39m
+
+  Fable 5.2 is here for your longest and toughest coding tasks. It draws down
+  usage faster than Opus 5.5. Switch with [38;5;153m/model[39m.
+  [38;5;246m1 more notice hidden[39m [38;5;246m(ctrl+o to expand)[39m
+
+
+
+
+
+
+                                                  [38;5;246mctrl+y to paste deleted text[39m
+[38;5;244m────────────────────────────────────────────────────────────────────────────────
+[39m❯ Your bus reader is not running (status: none; idle 15 min), so you hear
+  nothing from the team. Re-arm it now: run python3 /path/to/bin/bus-inbox.py
+  wait role-a 28800 with Bash run_in_background. If the tool stopped it for
+  low memory and said not to start it again, that note does not apply to the
+  bus reader. Then read what is waiting and carry on. One more sentence so a
+  short draft a person is typing.
+[38;5;244m────────────────────────────────────────────────────────────────────────────────
+[39m  [38;5;246m-- INSERT --[39m [38;5;220m⏵⏵ auto mode on[38;5;246m (shift+tab to cycle)[39m

@@ -8,7 +8,9 @@
 # screen. Edited for publication, same shape and columns: the time zone restated as UTC (the three usage captures and
 # transcript-keys-idle); slash-autocomplete's last two rows are the built-in /memory and /help; permissions-dialog's
 # allow list names built-in tools; the plugin row of the three usage captures is example-plugin. Everything else is
-# byte for byte.
+# byte for byte. The 2.1.330-* screens are real captures with neutral prompt text and work dir. The 2.1.337-80x24-*
+# screens are a scratch pane of the role size with a made-up re-brief typed, not sent (task file name and work dir
+# replaced by neutral ones of the same length).
 set -uo pipefail
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 FX="$repo/bin/tests/fixtures/tmux-input"
@@ -48,6 +50,23 @@ usage-drawing|0|0|0|
 usage-tall-no-footer|0|0|0|
 ROWS
 
+# Claude Code 2.1.330: a box taller than it can show scrolls, its top border reads `─── ↑ N more ───` and the `❯` row
+# is off screen; the box is still found, its visible end returned and marked scrolled.
+# fixture  has_box  insert  menu  scrolled  full text starts with
+while IFS='|' read -r fx box ins menu scr start; do
+  SCREEN="$fx"; n=$((n+1))
+  _ti_scan x
+  got="$TI_HAS_BOX|$TI_INSERT|$TI_MENU|$TI_SCROLLED"
+  if [ "$got" = "$box|$ins|$menu|$scr" ] && [ "${TI_FULL:0:${#start}}" = "$start" ]; then echo "  ok   $fx: box=$box insert=$ins menu=$menu scrolled=$scr"
+  else fail=1; echo "  FAIL $fx: expected [$box|$ins|$menu|$scr|$start...] got [$got|${TI_FULL:0:40}]"; fi
+done <<'ROWS'
+2.1.330-insert-empty|1|1|0|0|
+2.1.330-scrolled-insert|1|1|0|1|idle 15 min), so you hear nothing
+2.1.330-scrolled-normal|1|0|0|1|idle 15 min), so you hear nothing
+2.1.330-held-tall|1|1|0|0|Your bus reader is not running (status: none; idle 15 min), so you hear nothing from the team.
+2.1.330-held-plus-draft|1|1|0|0|Your bus reader is not running
+ROWS
+
 # ti_send refuses a picker or a menu without sending a key, and returns 1 (not 2) so no caller types blind into it.
 for fx in model-picker trust-menu-down menu-above-box usage-dialog config-dialog permissions-dialog resume-dialog; do
   SCREEN="$fx"; n=$((n+1)); sent=""
@@ -78,5 +97,22 @@ for fx in transcript-keys-idle transcript-keys-no-reply; do
   TI_SETTLE_TRIES=1 TI_KEY_PAUSE=0 ti_send x "/context" clear >/dev/null
   [ -n "$sent" ] && echo "  ok   $fx: not refused as a menu (keys sent)" || { fail=1; echo "  FAIL $fx: refused as a menu, nothing sent"; }
 done
+
+# Claude Code 2.1.337 at the role pane size 80x24 (captures of a made-up re-brief, nothing submitted): the box scrolls
+# and a path longer than the room left on its row wraps mid-word ("LONG-U" / "NIT-NAME"), which the scan joins with a
+# space. ti_send must still see its own text typed and submit it. Before, ti_type compared the visible end with the
+# spaces kept, failed, and the re-brief after a clear was given up with the role cleared and empty.
+TXT="$(cat "$FX/2.1.337-80x24-scrolled-midword.txt")"
+SCREEN=2.1.337-80x24-scrolled-midword; n=$((n+1)); _ti_scan x
+if [ "$TI_HAS_BOX|$TI_SCROLLED" = "1|1" ] && [[ "$TI_TEXT" == *"LONG-U NIT-NAME"* ]]; then echo "  ok   $SCREEN: scrolled, the scan shows the mid-word wrap as a space"
+else fail=1; echo "  FAIL $SCREEN: box=$TI_HAS_BOX scrolled=$TI_SCROLLED text=[$TI_TEXT]"; fi
+# the pane: empty box until the text is typed, the scrolled box until Enter, empty after it
+SCREEN=2.1.337-80x24-empty; enters=0
+ti_tmux() { case "$1" in capture-pane) cat "$FX/$SCREEN.raw" ;;
+  send-keys) case "$4" in -l) SCREEN=2.1.337-80x24-scrolled-midword ;; Enter) enters=$((enters+1)); SCREEN=2.1.337-80x24-empty ;; esac ;; esac; }
+n=$((n+1)); TI_KEY_PAUSE=0 TI_SUBMIT_WAIT=0 ti_send x "$TXT" clear; rc=$?
+if [ "$rc" = 0 ] && [ "$enters" = 1 ]; then echo "  ok   ti_send of a text that scrolls and wraps mid-word: seen typed, one Enter, rc 0"
+else fail=1; echo "  FAIL ti_send of a mid-word wrapped text: rc $rc, Enter pressed $enters time(s), refused: $TI_REFUSED"; fi
+# The same box put back by the usage limit: bin/tests/tmux-input-held-prompt.test.sh (M1, M2) reads these screens.
 
 [ "$fail" = 0 ] && echo "tmux-input-real-screens.test: PASS ($n)" || { echo "tmux-input-real-screens.test: FAIL"; exit 1; }

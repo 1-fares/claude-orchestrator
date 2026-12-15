@@ -118,6 +118,7 @@ MONITOR (from any terminal)
   bin/team-status.sh               one-glance status view
   bin/team-watch.sh                live status view
   bin/team-logs.sh [<role>]        per-role message history (durable)
+  bin/usage-wait-check.sh          roles still in a usage wait (after an account switch)
 
 CONTROL
   bin/team-broadcast.sh "<msg>"    inject to every role from outside the bus
@@ -678,13 +679,19 @@ team's, so there is no give-up. On entry the operator gets one notice of class
 When the role's refusal names a reset further away than `USAGE_WALL_PAGE_SEC`
 (default 7200s) the retry cadence drops to `USAGE_WALL_PROBE_SEC` (default
 1800s), and only a reset at least `USAGE_WALL_MULTIDAY_SEC` (default 86400s)
-away pages the operator, once per wall. Once a role has stayed off the usage
-dialog for `USAGE_RECOVERED_CONFIRM_SEC` (default 600s; the retry path blips),
-the watchdog sends the **orchestrator** one wake-up nudge saying the outage may
+away pages the operator, once per wall; the page names the roles that had hit the
+limit when it was sent. Once a role has stayed off the usage dialog for
+`USAGE_RECOVERED_CONFIRM_SEC` (default 600s; the retry path blips), the watchdog sends the **orchestrator** one wake-up nudge saying the outage may
 be over (deduped per `USAGE_WAKE_DEDUPE_SEC`, default 3600s): workers resume
 their own aborted turns when usage returns, but an orchestrator that was idle at
 its prompt when the outage began has no turn to resume, and without the nudge a
-fully recovered team sat undispatched until a human noticed.
+fully recovered team sat undispatched until a human noticed. Claude Code 2.1.330
+and later puts a prompt refused at the limit back into the input box. The resume
+nudge submits such a held prompt first only when it is exactly one of the last
+five texts the engine sent to that pane (kept per tmux pane under
+`$TEAM_DIR/health/ti-sent/`), or the visible end of one in a scrolled box; any
+other text in the box is a person's and is left alone, and the retry is logged
+`NOT typed` with the reason.
 
 **Native usage wait.** A role listed in `config/usage-native.roles` (or
 `$DEPLOY_DIR/usage-native.roles`, or the file named by
@@ -692,18 +699,35 @@ fully recovered team sat undispatched until a human noticed.
 is left to Claude Code's own usage-limit wait. It must run with
 `CLAUDE_CODE_RETRY_WATCHDOG=1` in its environment (its launch sets it). At a
 limit such a session shows a banner (`✻ Weekly limit reached · retrying in 3m 0s
-· attempt 1/300`) and retries by itself, and a typed key disturbs it. The
-watchdog records the banner as `stalled-usage` with `"native": true` and logs
-and pages the limit as for the dialog, but while the banner shows or the
-account's limit stands (the newest refusal against the newest real call across
-`~/.claude/projects`, `bin/lib/usage-wall.sh`) it types nothing into a listed
-role: no Escape, no `try again`, no stuck nudge or escalation, no API-stall
-retry. A role still waiting `NATIVE_USAGE_FALLBACK_SEC` (default 900s) after the
-limit cleared gets one `try again` for the episode, which covers an early end
-the native wait does not notice (an account switch). A listed role that shows
-the old dialog, and every unlisted role, is handled as before. The shipped list
-is empty. The compaction watchdog types nothing (no `/context` probe, no
-`/compact`, no nudge) into any pane while the banner shows.
+· attempt 1/300`) and retries by itself. The watchdog records the banner as
+`stalled-usage` with `"native": true` and logs and pages the limit as for the
+dialog, but while the account's limit stands (the newest refusal against the
+newest real call across `~/.claude/projects`, `bin/lib/usage-wall.sh`) it types
+nothing into a listed role: no Escape, no `try again`, no stuck nudge or
+escalation, no API-stall retry. A listed role that shows the old dialog, and
+every unlisted role, is handled as before. The shipped list is empty. The
+compaction watchdog types nothing (no `/context` probe, no `/compact`, no nudge)
+into any pane while the banner shows.
+
+The native wait does not notice an early end of the limit (an account switch):
+its banner keeps the old reset, and a line typed into it is only queued (`Queued
+· ctrl+x ctrl+s to send now`). Once the limit reads clear on two scans (or one
+reading is `NATIVE_CLEAR_CONFIRM_SEC` old, default 60s) while the banner announces
+its retry more than `NATIVE_RESET_GRACE_SEC` (default 120s) away, the watchdog
+releases the role: it types `try again` and presses the send-now chord the pane
+shows, which ends the wait. A limit that cleared at its reset is left to Claude
+Code for the same grace. A release is read back after `NATIVE_RELEASE_CHECK_SEC`
+(default 60s) and repeated once if the banner is still up; then the watchdog logs
+`GAVE UP`, tells the orchestrator once, and types nothing more. The chord sends
+whatever is in the input box, so a role whose box holds a draft gets no key, and
+the `GAVE UP` message says so. A listed role idle at its prompt, off the banner,
+is released `NATIVE_USAGE_FALLBACK_SEC` (default 900s) after the limit cleared.
+
+**After an account switch.** Run `bin/usage-wait-check.sh --wait 180`. It lists
+every role whose pane still shows the native banner or the usage dialog, or whose
+health file says `stalled-usage`, and exits 1 while any remains, 0 when none does.
+`bin/team-broadcast.sh` reports a line typed into a role in the native wait as
+`QUEUED, not delivered` and leaves it out of the delivered count.
 
 ```bash
 # Any ntfy topic works (account-free; open it in the ntfy phone app):
@@ -777,7 +801,10 @@ uncommitted tracked change. The orchestrator is never cleared by this path.
 
 The clear is driven synchronously by `dispatch.sh` with the observed typing of
 `bin/lib/tmux-input.sh` (it refuses a menu, a dialog or typed text, and confirms each
-submit). If `/clear` cannot be typed, nothing happened and the bus line goes out. If
+submit). A re-brief taller than the input box scrolls it (the top border reads
+`↑ N more`); the typing is confirmed on the visible end, compared without whitespace
+because a long path wraps mid-word, and Enter is pressed again only while the box holds
+only the text being sent. If `/clear` cannot be typed, nothing happened and the bus line goes out. If
 `/clear` went in and the re-brief did not, the script says so and exits 1;
 `--rebrief-only` types the re-brief alone. Every path is a line in
 `$TEAM_DIR/dispatch.log`. Not built yet: clearing an idle worker at a boundary from the
@@ -1101,6 +1128,7 @@ claude-orchestrator/
 │   ├── new-goal.sh new-project.sh worktree.sh unit-start.sh
 │   ├── dispatch.sh role-digest.sh status-line.sh role-cap-exec.sh
 │   ├── verify-unit.sh check-scope.sh preflight-deploy.sh rotate-team-logs.sh
+│   ├── usage-wait-check.sh   # roles still in a usage wait (after an account switch)
 │   └── team-status.sh team-watch.sh team-broadcast.sh team-logs.sh inbox.sh
 └── .team-<run-id>/           # transient per-run: ledger, briefs, active record, logs
 ```

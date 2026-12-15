@@ -25,10 +25,11 @@ TI_SUBMIT_WAIT="${TI_SUBMIT_WAIT:-1}"      # seconds after each Enter before rea
 _ti_key() { ti_tmux send-keys -t "$1" "$2" 2>/dev/null; local rc=$?; sleep "$TI_KEY_PAUSE"; return $rc; }
 
 # _ti_scan <target>: read the screen once. Sets TI_HAS_BOX (0/1), TI_TEXT (box text, "" for empty or placeholder),
-# TI_INSERT (0/1), TI_MENU (0/1). Exit 3 when the capture fails.
+# TI_INSERT (0/1), TI_MENU (0/1), TI_SCROLLED (1: the box scrolled, TI_TEXT is only its visible end), TI_FULL (every
+# visible row of the box text, whitespace-squeezed; TI_TEXT is the prompt row only). Exit 3 when the capture fails.
 _ti_scan() {
   local cap out
-  TI_HAS_BOX=0; TI_TEXT=""; TI_INSERT=0; TI_MENU=0
+  TI_HAS_BOX=0; TI_TEXT=""; TI_INSERT=0; TI_MENU=0; TI_SCROLLED=0; TI_FULL=""
   cap="$(ti_tmux capture-pane -e -p -t "$1" 2>/dev/null)" || return 3
   out="$(printf '%s\n' "$cap" | sed $'s/\xc2\xa0/ /g' | awk '
     function footer(s) { return s ~ /^[[:space:]]*(Enter|Esc) to / && s ~ /Esc to cancel/ }
@@ -37,11 +38,31 @@ _ti_scan() {
     END {
       box = 0
       for (i = NR; i > 1; i--) if (p[i] ~ /^❯( |$)/ && p[i-1] ~ /^[[:space:]]*─/) { box = i; break }
+      # Claude Code 2.1.330: text taller than the box scrolls, the top border reads `─── ↑ N more ───` and the `❯` row is
+      # off screen. Only the bottom of the text shows, so it is returned whitespace-squeezed and marked scrolled. It
+      # counts only as the box at the foot of the screen: text, a closing border, then at most 3 footer rows.
+      if (!box) for (i = NR; i > 1; i--) if (p[i] ~ /^─+ ↑ [0-9]+ more ─*[[:space:]]*$/) {
+        t = ""
+        for (j = i + 1; j <= NR && p[j] !~ /^[[:space:]]*─/; j++) { s = p[j]; gsub(/^[[:space:]]+|[[:space:]]+$/, "", s); t = t (t == "" ? "" : " ") s }
+        gsub(/[[:space:]]+/, " ", t); sub(/^ /, "", t); sub(/ $/, "", t)
+        c = 0; for (k = j + 1; k <= NR; k++) if (p[k] !~ /^[[:space:]]*$/) c++
+        if (j > NR || c > 3 || t == "") break
+        ins = 0; for (k = j + 1; k <= NR; k++) if (p[k] ~ /-- INSERT --/) ins = 1
+        menu = 0
+        for (k = i - 1; k > 0; k--) if (p[k] !~ /^[[:space:]]*$/) break
+        if (k > 0 && footer(p[k]))
+          for (m = k - 1; m > 0 && m > k - 15 && p[m] !~ /^[[:space:]]*─/; m--) if (p[m] ~ /^[[:space:]]+❯ /) { menu = 1; break }
+        printf "1\n%d\n%d\n1\n%s\n%s\n", ins, menu, t, t
+        exit
+      }
       if (box) {
         t = p[box]; sub(/^❯ ?/, "", t); sub(/[[:space:]]+$/, "", t)
         r = raw[box]; k = index(r, "❯"); r = substr(r, k + length("❯")); sub(/^ /, "", r)
         if (r ~ /^\033\[2m/) t = ""
         if (t ~ /^Try "/ || t == "Press up to edit queued messages") t = ""
+        f = t
+        if (t != "") for (j = box + 1; j <= NR && p[j] !~ /^[[:space:]]*─/; j++) { s = p[j]; gsub(/^[[:space:]]+|[[:space:]]+$/, "", s); if (s != "") f = f " " s }
+        gsub(/[[:space:]]+/, " ", f)
         ins = 0; for (i = box + 1; i <= NR; i++) if (p[i] ~ /-- INSERT --/) ins = 1
         # With a box on screen, a menu is a footer on the row just above the box separator AND an indented `❯` cursor row
         # above it in the same block: bash output can end in a line shaped like a footer, but has no cursor row.
@@ -49,15 +70,15 @@ _ti_scan() {
         for (i = box - 2; i > 0; i--) if (p[i] !~ /^[[:space:]]*$/) break
         if (i > 0 && footer(p[i]))
           for (j = i - 1; j > 0 && j > i - 15 && p[j] !~ /^[[:space:]]*─/; j--) if (p[j] ~ /^[[:space:]]+❯ /) { menu = 1; break }
-        printf "1\n%d\n%d\n%s\n", ins, menu, t
+        printf "1\n%d\n%d\n0\n%s\n%s\n", ins, menu, f, t
       } else {
         # With no box the bottom rows belong to the dialog, so any key hint offering Esc marks one.
         menu = 0
         for (j = n; j > 0 && j > n - 3; j--) if (p[nb[j]] ~ /Esc to /) menu = 1
-        printf "0\n0\n%d\n\n", menu
+        printf "0\n0\n%d\n0\n\n\n", menu
       }
     }')"
-  { read -r TI_HAS_BOX; read -r TI_INSERT; read -r TI_MENU; IFS= read -r TI_TEXT; } <<<"$out"
+  { read -r TI_HAS_BOX; read -r TI_INSERT; read -r TI_MENU; read -r TI_SCROLLED; IFS= read -r TI_FULL; IFS= read -r TI_TEXT; } <<<"$out"
   return 0
 }
 
@@ -113,32 +134,74 @@ ti_clear() {
 # A stray prefix or a mangled text is a failure.
 ti_type() {
   local t="$1" text="$2" before box want i=0
+  TI_TYPED_PASTED=0; TI_TYPED_MARK=""; TI_PASTE_MAYBE=0
   before="$(ti_input_line "$t")" || return 1
+  # Typed into an empty box, a text with a newline or over 40 characters may become a [Pasted text] marker after ti_type
+  # returned (on the prefix branch below), even only after the first Enter.
+  if [ -z "$before" ] && { [ "${#text}" -gt 40 ] || [[ "$text" == *$'\n'* ]]; }; then TI_PASTE_MAYBE=1; fi
   ti_tmux send-keys -t "$t" -l "$text" 2>/dev/null || return 1
   want="$before$text"
   while [ "$i" -lt "$TI_SETTLE_TRIES" ]; do
     sleep "$TI_KEY_PAUSE"
-    box="$(ti_input_line "$t")" || return 1
+    _ti_scan "$t" && [ "$TI_HAS_BOX" = 1 ] || return 1
+    box="$TI_TEXT"
     [ "$box" = "$want" ] && return 0
+    # A scrolled box (2.1.330) shows only the end of the text. A word longer than the room left on a row (a path)
+    # wraps mid-word and the scan puts a space there, so the end is compared without whitespace, as _ti_box_is_text
+    # does. Measured on 2.1.337, 80x24: a re-brief of about 800 bytes showed a path as ".../tasks/a-long-na me.md",
+    # ti_type matched none of its ten polls and the re-brief was given up with the role cleared and empty.
+    if [ "$TI_SCROLLED" = 1 ] && [ "${#box}" -ge 40 ]; then
+      case "$(_ti_nows "$want")" in *"$(_ti_nows "$box")") return 0 ;; esac
+    fi
     # A text that wraps continues on rows without the prompt mark, so only its start is on the prompt row.
     if [ "${#want}" -gt 40 ]; then case "$box" in "${want:0:40}"*) return 0 ;; esac; fi
-    case "$box" in "$before"'[Pasted text'*) return 0 ;; esac
+    case "$box" in "$before"'[Pasted text'*) TI_TYPED_PASTED=1
+      [[ "$box" =~ ^\[Pasted\ text\ \#([0-9]+) ]] && TI_TYPED_MARK="${BASH_REMATCH[1]}"; return 0 ;; esac
     i=$((i + 1))
   done
   return 1
 }
 
-# Press Enter until the box is empty or gone (a dialog the text opened replaces it). Exit 1 if it never is. A box that
-# still holds text (a pasted block's first Enter, an autocomplete that only completed) gets another Enter; none follows
-# once the box is empty or gone, so a dialog the text opened never receives one.
+_ti_nows() { printf '%s' "$1" | tr -d '[:space:]'; }
+# _ti_is_marker <box>: the bare [Pasted text] marker Claude Code shows for a pasted block, accepted only as this send's
+# own: the number ti_type saw (TI_TYPED_MARK), so a person's later paste (a higher number) is never ours. When ti_type
+# returned before any marker showed and the text could become one (TI_PASTE_MAYBE), the first marker seen after typing
+# is taken as ours and its number kept: a person's paste can only come after it. Not covered: ours
+# submitted by the first Enter and a person's paste shown before the next scan (one TI_SUBMIT_WAIT), on that branch only.
+_ti_is_marker() {
+  [[ "$1" =~ ^\[Pasted\ text\ \#([0-9]+)(\ \+[0-9]+\ lines?)?\]$ ]] || return 1
+  if [ -n "${TI_TYPED_MARK:-}" ]; then [ "${BASH_REMATCH[1]}" = "$TI_TYPED_MARK" ]; return; fi
+  [ "${TI_PASTE_MAYBE:-0}" = 1 ] || return 1
+  TI_TYPED_MARK="${BASH_REMATCH[1]}"
+}
+# _ti_box_is_text <text>: 0 when the box just scanned (every row, TI_FULL) holds only <text>: the same characters
+# (whitespace is ignored: a word longer than a row wraps mid-word and the scan adds a space there), the bare
+# [Pasted text] marker of this send, or, scrolled, the visible end (40 characters or more) of it. Text a person typed
+# into the box, alone or after ours, fails. Not seen: words a person puts above the visible end of a scrolled box.
+_ti_box_is_text() {
+  local box want; box="$(_ti_squeeze "$TI_FULL")"; want="$(_ti_squeeze "$1")"
+  [ -n "$box" ] || return 1
+  [ "$(_ti_nows "$box")" = "$(_ti_nows "$want")" ] && return 0
+  _ti_is_marker "$box" && return 0
+  [ "$TI_SCROLLED" = 1 ] && [ "${#box}" -ge 40 ] && [[ "$(_ti_nows "$want")" == *"$(_ti_nows "$box")" ]] && return 0
+  return 1
+}
+
+# ti_submit <target> <text>: press Enter until the box is empty or gone (a dialog the text opened replaces it). Exit 1
+# if it never is. A box that still holds only <text> (a pasted block's first Enter, an autocomplete that only
+# completed) gets another Enter; none follows once the box is empty or gone, so a dialog the text opened never receives
+# one, and none follows once the box holds anything else: a person who typed into the box between two Enters is
+# never submitted.
 ti_submit() {
-  local t="$1" i=0
+  local t="$1" text="$2" i=0
   while [ "$i" -lt "$TI_SUBMIT_TRIES" ]; do
     ti_tmux send-keys -t "$t" Enter 2>/dev/null || return 1
     sleep "$TI_SUBMIT_WAIT"
     _ti_scan "$t" || return 1
+    [ "$TI_MENU" = 1 ] && return 1   # a menu opened: Enter would pick its default row
     [ "$TI_HAS_BOX" = 0 ] && return 0
     [ -z "$TI_TEXT" ] && return 0
+    _ti_box_is_text "$text" || return 1
     i=$((i + 1))
   done
   return 1
@@ -153,6 +216,57 @@ _ti_pane_is_shell() {
   case "$cmd" in bash|sh|dash|zsh|ksh|mksh|fish|tcsh) ;; *) return 1 ;; esac
   [ -n "$pid" ] && [ "$(cat "/proc/$pid/comm" 2>/dev/null)" = claude ] && return 1
   return 0
+}
+
+# _ti_submit_held <target>: like ti_submit, but before every further Enter the box must still hold a text of ours: a
+# human who starts typing while the prompt is refused and put back is never submitted.
+_ti_submit_held() {
+  local t="$1" i=0
+  while [ "$i" -lt "$TI_SUBMIT_TRIES" ]; do
+    ti_tmux send-keys -t "$t" Enter 2>/dev/null || return 1
+    sleep "$TI_SUBMIT_WAIT"
+    _ti_scan "$t" || return 1
+    [ "$TI_MENU" = 1 ] && return 1
+    [ "$TI_HAS_BOX" = 0 ] && return 0
+    [ -z "$TI_TEXT" ] && return 0
+    _ti_held_is_ours "$t" "$TI_FULL" "$TI_SCROLLED" || return 1
+    i=$((i + 1))
+  done
+  return 1
+}
+
+_ti_squeeze() { printf '%s' "$1" | tr -s '[:space:]' ' ' | sed 's/^ //; s/ $//'; }
+
+# The texts this engine submitted to a pane, newest last (at most 5), kept per tmux pane id. Claude Code 2.1.330 puts a
+# prompt refused at the usage limit back into the box; ti_send submits such a held prompt only when it is one of these.
+_ti_sent_file() {
+  local d="${TI_SENT_DIR:-${TEAM_DIR:+$TEAM_DIR/health/ti-sent}}" id
+  [ -n "$d" ] || return 1
+  # The pane's process id with its tmux id: a pane id reused after a tmux restart starts an empty record.
+  id="$(ti_tmux display-message -p -t "$1" '#{pane_id} #{pane_pid}' 2>/dev/null)"
+  [[ "$id" =~ ^%([0-9]+)\ ([0-9]+)$ ]] || return 1
+  mkdir -p "$d" 2>/dev/null || return 1
+  printf '%s/pane-%s-%s.log' "$d" "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"
+}
+_ti_record_sent() {
+  local f; [ "${#2}" -ge 12 ] || return 0   # a short reply ("y", "1") could equal a human's draft
+  f="$(_ti_sent_file "$1")" || return 0
+  { [ -f "$f" ] && tail -n 4 "$f"; _ti_squeeze "$2"; echo; } > "$f.tmp.$$" 2>/dev/null && mv -f "$f.tmp.$$" "$f" 2>/dev/null
+  return 0
+}
+# _ti_held_is_ours <target> <full box text> <scrolled>: 0 when the box holds exactly a text this engine submitted to the
+# pane, or, scrolled, the visible end (40 characters or more) of one. A draft, or ours with a human's words added, fails.
+_ti_held_is_ours() {
+  local f box line; f="$(_ti_sent_file "$1")" || return 1
+  [ -s "$f" ] || return 1
+  box="$(_ti_squeeze "$2")"; [ -n "$box" ] || return 1
+  # Compared without whitespace: a word wrapped mid-word gets a space from the scan (see ti_type).
+  local nbox; nbox="$(_ti_nows "$box")"
+  while IFS= read -r line; do
+    [ "$(_ti_nows "$line")" = "$nbox" ] && return 0
+    [ "$3" = 1 ] && [ "${#box}" -ge 40 ] && [[ "$(_ti_nows "$line")" == *"$nbox" ]] && return 0
+  done < "$f"
+  return 1
 }
 
 # ti_send <target> <text> [clear]: force INSERT, empty the box if asked, type, confirm, submit. Without clear, a box that
@@ -171,7 +285,17 @@ ti_send() {
     _ti_pane_is_shell "$t" && return 2
     TI_REFUSED="no input box on a claude pane"; return 1
   fi
-  if [ -z "$clear" ] && [ -n "$TI_TEXT" ]; then TI_REFUSED="the box holds typed text: $TI_TEXT"; return 1; fi
+  TI_HELD_SUBMITTED=""
+  if [ -z "$clear" ] && [ -n "$TI_TEXT" ]; then
+    # Only a caller that knows the role is (or just was) at the usage limit sets TI_HELD_OK=1: a recorded text back in
+    # the box for any other reason (Up-recall, retyped) is a person's, and was already accepted once.
+    { [ "${TI_HELD_OK:-}" = 1 ] && _ti_held_is_ours "$t" "$TI_FULL" "$TI_SCROLLED"; } \
+      || { TI_REFUSED="the box holds typed text: $TI_TEXT"; return 1; }
+    # Our own prompt, put back by Claude Code (2.1.330 at the usage limit): submit it as it stands, then send ours.
+    local held="$TI_FULL"
+    _ti_submit_held "$t" || { TI_REFUSED="a held prompt of ours was not seen submitted: $held"; return 1; }
+    TI_HELD_SUBMITTED="$held"
+  fi
   ti_force_insert "$t"; rc=$?
   [ "$rc" = 0 ] || { TI_REFUSED="INSERT not reached"; return 1; }
   if [ -n "$clear" ]; then
@@ -181,15 +305,20 @@ ti_send() {
     TI_TEXT="$(ti_input_line "$t")" || { TI_REFUSED="box unreadable"; return 1; }
     [ -z "$TI_TEXT" ] || { TI_REFUSED="the box holds typed text: $TI_TEXT"; return 1; }
   fi
-  if ti_type "$t" "$text" && ti_submit "$t"; then return 0; fi
+  # Recorded once seen typed, before the Enter that the usage limit may refuse and put back.
+  if ti_type "$t" "$text" && _ti_record_sent "$t" "$text" && ti_submit "$t" "$text"; then return 0; fi
   TI_REFUSED="text not seen typed and submitted"
   # The box was seen empty before typing, so a leftover that can only be this send's own text (a prefix of it, or the
   # bare [Pasted text] marker of it) is removed. Anything else may hold keys a human typed during the send: it is left
-  # alone and named in TI_REFUSED for the caller's log.
-  local left kept="$TI_DISCARDED"
+  # alone and named in TI_REFUSED for the caller's log. Every row of the box is compared (TI_FULL), not only the prompt
+  # row: a person's words on a wrapped row are not ours.
+  local left kept="$TI_DISCARDED" nows tnows
   left="$(ti_input_line "$t")" || return 1
   [ -z "$left" ] && return 1
-  if [ "${text#"$left"}" != "$text" ] || [[ "$left" =~ ^\[Pasted\ text\ \#[0-9]+(\ \+[0-9]+\ lines)?\]$ ]]; then
+  left="$(_ti_squeeze "$TI_FULL")"; nows="$(_ti_nows "$left")"; tnows="$(_ti_nows "$text")"
+  [ -n "$nows" ] || return 1
+  if [ "$tnows" != "${tnows#"$nows"}" ] || _ti_is_marker "$left" \
+     || { [ "$TI_SCROLLED" = 1 ] && [ "${#left}" -ge 12 ] && [[ "$tnows" == *"$nows" ]]; }; then
     ! ti_menu_open "$t" && ti_force_insert "$t" && ti_clear "$t"
     TI_DISCARDED="$kept"
   else

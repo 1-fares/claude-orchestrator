@@ -326,6 +326,24 @@ for l in 'The pane showed "Weekly limit reached · retrying in 3m 0s · attempt 
          '✻ Baked for 23s · done 1:03 PM'; do
   printf '%s\n' "$l" | _is_native_usage_text && bad "should NOT match the banner: $l" || ok "not the banner: $l"
 done
+# The retry time the banner announces, in seconds ("" when there is no banner or its time cannot be read).
+while IFS='|' read -r want l; do
+  eq "retry-in of: $l" "$(printf '%s\n' "$l" | _native_retry_in_text)" "$want"
+done <<'ROWS'
+180|✻ Weekly limit reached · retrying in 3m 0s · attempt 1/300
+18000|✻ Weekly limit reached · retrying in 5h (10am) · attempt 9/15
+0|  ✻ 5-hour limit reached · retrying… · attempt 2/300
+172800|✻ Opus limit reached · retrying in 2d (Dec 10, 9am) · attempt 7/300
+59|✻ Usage limit reached · retrying in 59s · attempt 1/300
+|✻ Usage limit reached · retrying in soon · attempt 1/300
+|● no banner here
+ROWS
+# The send-now chord under a queued prompt, as tmux keys.
+queued() { printf '> resume the unit\n  ⎿  Queued · %s to send now\n' "$1"; native_banner; }
+eq "queue hint ctrl+x ctrl+s = C-x C-s" "$(queued 'ctrl+x ctrl+s' | _native_send_now_keys_text)" "C-x C-s"
+eq "queue hint alt+enter: no tmux name here, nothing" "$(queued 'alt+enter' | _native_send_now_keys_text)" ""
+eq "queue hint F5: no tmux name here, nothing" "$(queued 'F5' | _native_send_now_keys_text)" ""
+eq "no queue hint: nothing" "$(native_banner | _native_send_now_keys_text)" ""
 
 echo "api-stall patterns vs prose:"
 eq "'iterate over the limited set' classifies active" "$(prose_rate | _classify_text)" "active"

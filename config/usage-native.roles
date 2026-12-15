@@ -8,7 +8,8 @@
 # role-launch/<role>.env in $DEPLOY_DIR or config/, read by the role launcher). At a usage
 # limit it then shows a banner ("✻ Weekly limit reached · retrying in 3m 0s · attempt 1/300") and retries
 # by itself. api-watchdog still detects, records and reports the limit for a listed role, but types
-# nothing into it while the banner shows or the account's limit stands. Listing a role whose environment
-# lacks the variable only means the old usage dialog appears, and it is handled as before.
+# nothing into it while the account's limit stands; a wait that outlives the limit (an account switch)
+# is released. Listing a role whose environment lacks the variable only means the old usage dialog
+# appears, and it is handled as before.
 #
 # Format: '#' comment lines, then one role name (the tmux window name) per line; only the first word counts.

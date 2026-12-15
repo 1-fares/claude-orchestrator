@@ -136,6 +136,18 @@ scenario() {
   [ "$(grep -cw 'Escape' "$SENDLOG")" = "2" ] && ok "$label: one Escape per retry (2 retries)" || bad "$label: Escape count $(grep -cw 'Escape' "$SENDLOG") (want 2)"
 }
 
+# A retry that cannot be typed says so. A person's draft in the input box under the usage notice:
+# bin/lib/tmux-input.sh refuses the box before any key, and the audit line names the refusal instead of reading as a
+# plain usage-retry. Runs first, on the fresh run dir; the scenario below starts its own.
+label="untyped retry"
+hf="$TD/health/testrole.json"; af="$TD/audit/api-watchdog/testrole.log"
+printf '%s\n' "  ⎿  You've hit your session limit · resets 3pm (UTC)" '────────' '❯ half-typed words' '────────' '  -- INSERT --' > "$PANEFILE"
+run_once
+[ "$(jq -r '.state // "?"' "$hf" 2>/dev/null)" = "stalled-usage" ] && ok "$label: classified stalled-usage (positive control)" || bad "$label: not stalled-usage"
+grep -qE 'usage-retry 1 \(cadence [0-9]+s\) NOT typed: the box holds typed text: half-typed words' "$af" 2>/dev/null \
+  && ok "$label: logged NOT typed with the reason" || bad "$label: audit: $(grep usage-retry "$af" 2>/dev/null | tail -1)"
+! grep -q -- ' -l ' "$SENDLOG" && ok "$label: nothing typed over the draft" || bad "$label: typed over the draft: $(grep -- ' -l ' "$SENDLOG" | head -1)"
+
 scenario usage-limit "$PANE_USAGE"
 # The out-of-credits pane is deliberately NOT a scenario here: this engine
 # classifies it as awaiting-input, not stalled-usage, so it exercises a
@@ -193,6 +205,10 @@ grep -q 'USAGE-WALL (seven_day;' "$af" 2>/dev/null && ok "$label: audit names th
 [ -s "$TD/health/testrole.usage-wall" ] && ok "$label: wall marker written" || bad "$label: no wall marker"
 [ "$(grep -c . "$SINK" 2>/dev/null || echo 0)" -ge 1 ] && ok "$label: the operator is PAGED (reached the phone)" || bad "$label: nothing reached the phone; a multi-day wall must page"
 grep -qi 'login' "$SINK" 2>/dev/null && ok "$label: the page says what the operator must do" || bad "$label: page does not name the action: $(head -1 "$SINK" 2>/dev/null)"
+# One role on the wall is not "the team is stopped".
+grep -q 'When this page was sent, 1 role had hit this limit: testrole. The roles not listed had not hit it then' "$SINK" 2>/dev/null \
+  && ok "$label: the page names the one stopped role and says the others had not hit the limit" || bad "$label: page does not name who is stopped: $(head -1 "$SINK" 2>/dev/null)"
+! grep -qi 'team is stopped' "$SINK" 2>/dev/null && ok "$label: the page does not say the team is stopped" || bad "$label: page still says the team is stopped"
 n1="$(jq -r '.retries // 0' "$hf" 2>/dev/null)"
 echo "$label: past USAGE_RETRY_SEC but far inside the probe cadence"
 sleep $((CADENCE + 1))
@@ -293,6 +309,21 @@ for case in "12h:43200:0" "just under 24h:86100:0" "3-day:259200:1"; do
     ! grep -q 'not paged' "$af" && ok "$label: no not-paged line" || bad "$label: logged not-paged on a multi-day wall"
   fi
 done
+
+# --- the page names the roles on the wall --------------------------------------
+# Another role already on the same wall (marker with a reset ahead) is named; a role whose marker reset has passed and
+# a role on another kind of limit are not. The page is the first of this wall in a fresh notify state, so it is sent.
+label="page names the stopped roles"
+cp "$PANE_USAGE" "$PANEFILE"; rm -rf "$TD"; rm -rf "$SINK".*; : > "$SINK"
+mkdir -p "$TD/health"
+printf 'seven_day %s\n' "$(( $(date +%s) + 172800 ))" > "$TD/health/otherrole.usage-wall"
+printf 'seven_day %s\n' "$(( $(date +%s) - 60 ))" > "$TD/health/oldrole.usage-wall"
+printf 'five_hour %s\n' "$(( $(date +%s) + 9000 ))" > "$TD/health/nearrole.usage-wall"
+wall_once "$(( $(date +%s) + 259200 ))"
+grep -q 'When this page was sent, 2 roles had hit this limit: otherrole, testrole. The roles not listed' "$SINK" 2>/dev/null \
+  && ok "$label: two roles on the wall are both named" || bad "$label: wrong role list: $(head -1 "$SINK" 2>/dev/null)"
+! grep -q 'oldrole' "$SINK" 2>/dev/null && ok "$label: a role whose reset passed is not counted" || bad "$label: expired marker counted"
+! grep -q 'nearrole' "$SINK" 2>/dev/null && ok "$label: a role on another kind of limit is not counted" || bad "$label: other-kind marker counted"
 
 echo
 if [ "$fail" = 0 ]; then echo "usage-stall-waits.test: PASS"; exit 0
