@@ -157,6 +157,9 @@ async def _session(args: argparse.Namespace, host: str, port: int, bus_token: st
         ws = await websockets.connect(
             f"ws://{host}:{port}/", max_size=shared.WS_FRAME_CAP,
             open_timeout=_STEP_S, close_timeout=2,
+            # The bus is loopback: never through an environment proxy (websockets >= 15, which the bus skill
+            # requires, reads the proxy variables by default).
+            proxy=None,
         )
     except asyncio.TimeoutError:   # before OSError: TimeoutError is an OSError since Python 3.11
         print(f"bus-send: no websocket handshake from {host}:{port} within {_STEP_S:g}s; nothing sent",
