@@ -3,17 +3,19 @@
 # killall, fuser -k, a process group, a pid that is not a literal number or belongs to the team's process tree, and
 # tmux kill-* on the team's socket (or on none named) are refused, as is a kill inside text a shell runs later.
 # The refusal names the form to use. What it does not see: docs/ENFORCEMENT.md, "The team kill guard".
-# Fails closed: a missing, crashing or stopped check refuses (exit 2). Only a command that names no kill at all
-# passes without it. Wire it at user level too, or a sub-agent's shell is ungated.
+# Fails closed: a missing, crashing or stopped check, an empty payload and a missing tool of this script refuse
+# (exit 2). Only a command that names no kill at all passes without the check. Wire it at user level too, or a sub-agent's shell is ungated.
 # Env: TEAM_KILL_ALLOW_OVERRIDE=1 in the environment of the Claude Code session (set by the human operator before
 # starting it) turns the gate off for that session; an assignment inside the command is not read.
 # TEAM_TMUX, TEAM_TMUX_BIN and TMUX_TMPDIR name the team's tmux socket, as for bin/team-env.sh.
-input="$(cat)"   # read stdin before any early exit, or the caller gets a broken pipe
+input="$(cat)" || input=""   # read stdin before any early exit, or the caller gets a broken pipe
 [ "${TEAM_KILL_ALLOW_OVERRIDE:-0}" = 1 ] && exit 0
+[ -n "$input" ] || { echo "BLOCKED (team kill guard): the hook could not read the command, so it is refused. Report it to the operator." >&2; exit 2; }
 # The words, also when quotes or backslashes split them; a backslash-newline (JSON `\\\n`) is always judged.
 case "$input" in
   *kill*|*fuser*|*'\\\n'*) ;;
-  *) case "$(printf '%s' "$input" | tr -d "\"'\\\\")" in *kill*|*fuser*) ;; *) exit 0 ;; esac ;;
+  *) bare="$(printf '%s' "$input" | tr -d "\"'\\\\")" || bare=kill     # no tr: judge it
+     case "$bare" in *kill*|*fuser*) ;; *) exit 0 ;; esac ;;
 esac
 out="$(printf '%s' "$input" | timeout -k 1 8 python3 -I -S "$(dirname "$0")/../lib/gate_team_kill.py" 2>&1)"; rc=$?
 [ "$rc" = 0 ] && [ "$out" = allow ] && exit 0

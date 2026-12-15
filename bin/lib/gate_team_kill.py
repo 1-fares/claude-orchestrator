@@ -28,10 +28,11 @@ TMUX_READS = re.compile(r"(display(-message)?|capture-?p(ane)?|list-\w+|ls\w?|ha
 # Programs whose arguments are text, or which act inside a container or on a device.
 DATA = {"echo", "printf", "grep", "egrep", "fgrep", "rg", "ag", "git", "gh", "man", "which", "type", "whereis", "ls",
         "cat", "head", "tail", "wc", "sed", "awk", "jq", "test", "[", "[[", "docker", "podman", "kubectl",
-        "adb"}
+        "adb", "ps", "pgrep", "pidof"}
 # Wrappers, each with its one-letter options that take the next word as a value.
 WRAP = {"env": "uC", "sudo": "ugpCDhrtTUR", "nohup": "", "setsid": "", "nice": "n", "ionice": "cnpPu", "command": "",
         "exec": "a", "builtin": "", "timeout": "sk", "stdbuf": "ioe", "xargs": "aEIdLnPs", "time": "fo"}
+RUNS = BY_NAME | SHELLS | {"kill", "fuser", "tmux", "eval"}
 SHELL_OPTS, SSH_OPTS = "oO", "BbcDEeFIiJLlmOopQRSWw"     # the same for a shell and for ssh
 LEAD = {"if", "then", "elif", "else", "while", "until", "do", "{", "!", "coproc"}
 END = {"}", "fi", "done", "esac"}
@@ -50,6 +51,9 @@ RUNNER = re.compile(r"(?:^|[\s;&|(/=\"'`])(?:(?:r?ba|da|z|k|a|fi)?sh|eval|source
                     r"|tmux)(?=$|[\s;&|)<>\"'`])|(?:^|[;&|(\n])\s*\.\s")
 # Redirections that cannot change which process a kill hits; dropped, so `2>&1` is no separator and no target.
 REDIR = re.compile(r"(?:&>>?|\d*>>?|\d*<)\s*/dev/null(?![\w./-])|\d*[<>]&(?:\d+-?|-)")
+# The output file of a plain kill, also dropped. Group 1 is the command up to it.
+KILL_OUT = re.compile(r"((?:^|[;&|(\n])[ \t]*kill[ \t][^;&|()<>\n'\"]*?)\d*>>?[ \t]*[\w./~+-]+")
+ARITH = re.compile(r"\$\(\([\w\s$+*/%=!?:,.-]*\)\)")     # $((n + 1)), without < > & | and parentheses
 
 BY_PID = "stop your own process by the pid you recorded when you started it, as a number: kill 12345"
 ALONE = ("run the kill as a plain command of its own, with a literal pid; if the word is only text, put it in a file "
@@ -146,7 +150,11 @@ def views(text, q=""):
 
 def commands(clean):
     """The simple commands of the text as word lists, split at newlines and ; & | ( )."""
-    lex = shlex.shlex(REDIR.sub(" ", clean), posix=True, punctuation_chars=OPS)
+    clean, n = ARITH.sub("0", REDIR.sub(" ", clean)), 1
+    while n:
+        clean, n = KILL_OUT.subn(r"\1 ", clean)
+    clean = re.sub(r"&(>>?)", r" \1", clean)       # &> is no separator
+    lex = shlex.shlex(clean, posix=True, punctuation_chars=OPS)
     lex.whitespace, lex.whitespace_split, lex.commenters = " \t\r", True, ""
     words = []
     for tok in lex:
@@ -224,23 +232,35 @@ def team_socket():
     return name
 
 
-def socket_path(name):
-    return os.path.join(os.environ.get("TMUX_TMPDIR") or "/tmp", f"tmux-{os.getuid()}", name)
+def socket_paths(name):
+    """Where tmux keeps a socket of this name: in $TMUX_TMPDIR, and in /tmp when the server runs without it."""
+    dirs = dict.fromkeys([os.environ.get("TMUX_TMPDIR") or "/tmp", "/tmp"])
+    return [os.path.join(d, f"tmux-{os.getuid()}", name) for d in dirs]
 
 
-def team_server():
-    """The pid of the team's tmux server, None when there is none. Any other answer of tmux raises (refused)."""
-    tmux = os.environ.get("TEAM_TMUX_BIN") or "tmux"
+def same_socket(a, b):
+    """True when both paths lead to one socket, also through a symbolic or a hard link."""
     try:
-        r = subprocess.run([tmux, "-L", team_socket(), "display-message", "-p", "#{pid}"],
-                           stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=4)
+        return os.path.realpath(a) == os.path.realpath(b) or os.path.samefile(a, b)
     except FileNotFoundError:
-        return None
-    if r.returncode and re.search(r"no server running|No such file or directory|Connection refused", r.stderr):
-        return None
-    if r.returncode:
-        raise RuntimeError(f"tmux: {r.stderr.strip()}")
-    return int(r.stdout)
+        return False
+
+
+def team_servers():
+    """The pids of the tmux servers on the team's socket, usually one. Any other answer of tmux raises (refused)."""
+    tmux, pids = os.environ.get("TEAM_TMUX_BIN") or "tmux", []
+    for path in socket_paths(team_socket()):
+        try:
+            r = subprocess.run([tmux, "-S", path, "display-message", "-p", "#{pid}"],
+                               stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=3)
+        except OSError as e:
+            raise Refuse(f"tmux cannot be run ({e.strerror}), so the team's processes are not known, and `kill`",
+                         "put tmux on the PATH of this session, or name it in TEAM_TMUX_BIN, then " + BY_PID)
+        if r.returncode == 0:
+            pids.append(int(r.stdout))
+        elif not re.search(r"no server running|No such file or directory|Connection refused", r.stderr):
+            raise RuntimeError(f"tmux: {r.stderr.strip()}")
+    return pids
 
 
 def ancestry(pid):
@@ -275,15 +295,15 @@ def check_kill(args, xargs):
                          "find the pid first, then call kill with the number in a second command: kill 12345")
         if int(a) == 1 or int(a) > 4194304:     # the kernel's highest pid; 4294967295 wraps to -1, every process
             raise Refuse(f"`kill` of pid {int(a)}", BY_PID)
-    server = team_server()
-    for a in args if server else ():
-        if server in ancestry(int(a)) or int(a) in ancestry(server):
-            raise Refuse(f"pid {a} belongs to the running team (its tmux server is pid {server})",
-                         "a role is stopped with bin/retire-role.sh, a background task of this session with the "
-                         "TaskStop tool")
+    for server in team_servers():
+        for a in args:
+            if server in ancestry(int(a)) or int(a) in ancestry(server):
+                raise Refuse(f"pid {a} belongs to the running team (its tmux server is pid {server})",
+                             "a role is stopped with bin/retire-role.sh, a background task of this session with the "
+                             "TaskStop tool")
 
 
-def check_tmux(args, xargs):
+def check_tmux(args, xargs, clean):
     opts, rest = getopt.getopt(args, "2c:CDdf:hlL:NqS:T:uUvV")
     verbs = [a for a in rest if VERB.match(a)]
     text = " ".join([v for o, v in opts if o == "-c"] + [a for a in rest if a not in verbs])
@@ -303,10 +323,31 @@ def check_tmux(args, xargs):
     for o, v in sockets:
         if not PLAIN.fullmatch(v) or (o == "-L" and "/" in v) or (o == "-S" and not v.startswith("/")):
             raise Refuse(f"`tmux {verbs[0]}` on a socket that is not literal ({v})", SOCKET)
-        path = socket_path(v) if o == "-L" else v
-        if v == team or os.path.realpath(path) == os.path.realpath(socket_path(team)):
+        if o == "-L" and "TMUX_TMPDIR" in clean:
+            raise Refuse(f"`tmux {verbs[0]}` with -L beside TMUX_TMPDIR, which moves the socket",
+                         "name the socket by its path: tmux -S <path> kill-server")
+        paths = socket_paths(v) if o == "-L" else [v]
+        if v == team or any(same_socket(a, b) for a in paths for b in socket_paths(team)):
             raise Refuse(f"`tmux {verbs[0]}` on the team's own socket ({team})",
                          "the team as a whole is stopped with bin/stop-team.sh, one role with bin/retire-role.sh")
+
+
+def plain_variable(word, line, clean):
+    """True for $X or ${X} when the text gives X only literal paths that are no kill, or does not set X and gives it no
+    kill as an argument (line)."""
+    m = re.fullmatch(r"\$(?:(\w+)|\{(\w+)\})", word)
+    if not m:
+        return False
+    name = m.group(1) or m.group(2)
+    rest = re.sub(rf"\$(?:{name}\b|\{{{name}\}})", "", clean)
+    values = re.findall(rf"(?<!\w){name}=(\S*?)(?=[\s;&|)]|$)", rest)
+    if not values and names_kill(line):
+        return False
+    for v in values:
+        v = re.sub(r"^\$(HOME\b|\{HOME\})", "", re.sub(r"""^(["'])(.*)\1$""", r"\2", v))
+        if not PLAIN.fullmatch(v) or os.path.basename(v) in RUNS | LATER | FED.keys() | WRAP.keys():
+            return False
+    return not re.search(rf"\b{name}\b(?!=)", rest)
 
 
 def check(words, clean):
@@ -318,7 +359,7 @@ def check(words, clean):
     line = " ".join(args)
     if not base:
         return      # no program: the rest of a word after an unquoted $(...), as in a$(b)/ c
-    if base not in ("[", "[[") and not PLAIN.fullmatch(base):
+    if base not in ("[", "[[") and not PLAIN.fullmatch(base) and not plain_variable(words[0], line, clean):
         raise Refuse(f"a kill in a command that also runs {words[0]!r}, a name this guard cannot read",
                      "write that command name out, or " + ALONE)
     if base in BY_NAME or (base == "fuser" and any(re.match(r"-\w*k|--k", a) for a in args)):
@@ -327,7 +368,7 @@ def check(words, clean):
     if base == "kill":
         return check_kill(args, xargs)
     if base == "tmux":
-        return check_tmux(args, xargs)
+        return check_tmux(args, xargs, clean)
     if base == "eval":
         raise Refuse(f"a kill in text that `{base}` runs", ALONE)
     if base in LATER:
@@ -349,8 +390,7 @@ def check(words, clean):
             and RUNNER.search(clean):
         raise Refuse("a kill written to a file in a command that also runs a shell", ALONE)
     if base not in DATA and names_kill(line):
-        runs = BY_NAME | SHELLS | {"kill", "fuser", "tmux", "eval"}
-        hit = next((a for a in args if os.path.basename(a) in runs), None)
+        hit = next((a for a in args if os.path.basename(a) in RUNS), None)
         if hit:
             raise Refuse(f"`{hit}` as an argument of `{base}`, which may run it", ALONE)
 

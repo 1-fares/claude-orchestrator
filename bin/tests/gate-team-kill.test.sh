@@ -284,6 +284,77 @@ if [ $? = 2 ]; then ok "a payload that is not JSON is refused"; else bad "a payl
 if out="$(echo '{"tool_name":"Read","tool_input":{"file_path":"/x/kill"}}' | bash "$G" 2>&1)"; then ok "another tool passes"
 else bad "another tool passes" "$out"; fi
 
+echo "12. fails closed when the guard's own tools or the team's socket are missing"
+out="$(printf '' | bash "$G" 2>&1)"; rc=$?
+if [ "$rc" = 2 ] && [[ $out == "BLOCKED (team kill guard): "* ]]; then ok "an empty payload is refused"; else bad "an empty payload is refused" "rc=$rc $out"; fi
+# A PATH with every tool of the hook but one.
+for miss in cat tr tmux python3 timeout dirname; do
+  d="$T/no-$miss"; mkdir -p "$d"
+  for tool in cat tr tmux python3 timeout dirname; do [ "$tool" = "$miss" ] || ln -s "$(command -v "$tool")" "$d/$tool"; done
+  pl="$(payload "ki\"\"ll $PANE")"; b="$(command -v bash)"
+  out="$(PATH="$d" "$b" "$G" <<<"$pl" 2>&1)"; rc=$?
+  if [ "$rc" = 2 ]; then ok "without $miss: a kill of a team pid is refused"; else bad "without $miss: a kill of a team pid is refused" "rc=$rc $out"; fi
+done
+export TEAM_TMUX_BIN="$T/bin/nothing"; block "tmux cannot be run" "kill $OTHER"; unset TEAM_TMUX_BIN
+if [ -z "${TMUX_TMPDIR:-}" ]; then
+  export TMUX_TMPDIR="$T/elsewhere"; mkdir -p "$TMUX_TMPDIR"
+  block "belongs to the running team" "kill $PANE"
+  block "the team's own socket" "tmux -S /tmp/tmux-$(id -u)/$TEAM_TMUX kill-server"
+  allow "kill $OTHER"
+  unset TMUX_TMPDIR
+fi
+echo "13. the team's socket under another name"
+sock="$(team display-message -p '#{socket_path}')"
+if ln "$sock" "$T/hard" 2>/dev/null; then block "the team's own socket" "tmux -S $T/hard kill-server"; fi
+ln -s "$sock" "$T/soft"; block "the team's own socket" "tmux -S $T/soft kill-session -t x"
+block "TMUX_TMPDIR" "TMUX_TMPDIR=$T tmux -L mytest kill-server"
+block "TMUX_TMPDIR" "export TMUX_TMPDIR=$T; tmux -L mytest kill-server"
+block "TMUX_TMPDIR" "env TMUX_TMPDIR=$T tmux -L mytest kill-session -t a"
+allow "TMUX_TMPDIR=$T tmux -S /tmp/mytest.sock kill-server"
+allow "TMUX_TMPDIR=$T tmux -L mytest list-sessions; grep -c kill f"
+echo "14. harmless commands beside the word"
+allow "kill $OTHER > /tmp/x"
+allow "kill $OTHER 2>/tmp/err.txt"
+allow "kill -9 $OTHER >>/tmp/x 2>/tmp/err.txt; echo done"
+block "belongs to the running team" "kill $PANE > /tmp/x"
+block "belongs to the running team" "kill $OTHER 2>/tmp/x $PANE"
+block "not a literal pid" "kill $OTHER \">\" $PANE"
+block "not a literal pid" "kill \$p > /tmp/x"
+block "a kill written to a file" "echo kill 5 > /tmp/stop.sh; bash /tmp/stop.sh"
+allow 'make test &> /tmp/t.log; grep -c kill /tmp/t.log'
+allow 'make test &>> /tmp/t.log; grep -c kill /tmp/t.log'
+block "picks its targets" 'make test &> /tmp/t.log; pkill node'
+block "picks its targets" 'make test &>/tmp/t.log & pkill node'
+allow 'x=$((2*3)); grep kill f'
+allow 'n=$((n + 1)); echo "$((n%60))"; grep kill f'
+block "picks its targets" 'x=$((2*3)); pkill node'
+block "substitution" 'x=$(( $(pkill node) + 1 )); ls'
+allow 'pgrep -f kill'
+allow 'ps aux | grep kill; pidof kill'
+block "picks its targets" 'pgrep -f kill && pkill node'
+echo "15. a program name in a variable"
+allow '"$ADB" logcat -d | grep kill'
+allow 'ADB=/opt/sdk/adb; $ADB logcat -d | grep kill'
+allow 'ADB="$HOME/sdk/platform-tools/adb"; "${ADB}" logcat -d | grep -w kill'
+block "cannot read" 'x="pkill -f node"; $x'
+block "cannot read" 'x=pkill; $x node'
+block "cannot read" 'x=/usr/bin/pkill; "$x" node'
+block "cannot read" 'x="busybox pkill node"; $x'
+block "cannot read" "x='busybox pkill node'; \$x"
+block "cannot read" 'x=ssh; $x localhost "kill 5"'
+block "cannot read" 'x=$y; $x node; grep kill f'
+block "cannot read" 'read x <<< "pkill node"; $x'
+block "as an argument of" 'for x in pkill; do $x node; done'
+block "cannot read" 'for x in ls /bin/skill; do $x node; done; grep kill f'
+block "cannot read" 'printf -v x "pkill"; $x node'
+block "cannot read" 'x=ls; x+=" ; pkill node"; $x'
+block "cannot read" '$x$y node; grep kill f'
+block "cannot read" '$x pkill node'
+block "cannot read" '"$TEAM_TMUX_BIN" kill-server'
+block "cannot read" 'x=/usr/bin/tmux; $x kill-server'
+block "as an argument of" 'ADB=/opt/sdk/adb; "$ADB" shell pkill node'
+allow 'ADB=/opt/sdk/adb; "$ADB" kill-server'
+
 if kill -0 "$PANE" && kill -0 "$CHILD" && kill -0 "$OTHER"; then ok "the fixture processes are still running"
 else bad "the fixture processes are still running"; fi
 printf 'gate-team-kill.test: %d checks, %s\n' "$n" "$([ "$fail" = 0 ] && echo 'all passed' || echo FAILURES)"
