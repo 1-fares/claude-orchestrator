@@ -33,6 +33,45 @@ out="$(env -u NOTIFY_SINK PATH="$TD/bin:$PATH" NTFY_URL="http://127.0.0.1:9/cli-
   bash "$CLI" "preprod down" "HTTP 502" action 2>&1)"; rc=$?
 [ "$rc" != 0 ] && [[ "$out" == *"NOT DELIVERED"* ]] && [[ "$out" != *"DELIVERED to the phone"* ]] && ok "HTTP 500 from the push service: non-zero exit, says NOT DELIVERED" || bad "HTTP 500 rc=$rc: $out"
 
+# A failed push keeps its exit code 1 whatever the subject holds (the decision is this call's own,
+# never matched in the shared log).
+out="$(env -u NOTIFY_SINK PATH="$TD/bin:$PATH" NTFY_URL="http://127.0.0.1:9/cli-test" FAKE_CURL_HTTP=500 \
+  bash "$CLI" 'a.b [x] *? $1 \d' "body" page 2>&1)"; rc=$?
+[ "$rc" = 1 ] && [[ "$out" == *"NOT DELIVERED"* ]] && ok "page with regex and glob characters, push failed: exit 1" || bad "special subject rc=$rc: $out"
+
+# --flush and --digest exit 4 when the push they made failed (they exited 0 whatever happened, so a
+# lost flush looked delivered), and 0 when it went out. The lines are kept for the next attempt.
+fail_push() { env -u NOTIFY_SINK PATH="$TD/bin:$PATH" NTFY_URL="http://127.0.0.1:9/cli-test" FAKE_CURL_HTTP=500 "$@"; }
+NOTIFY_DAYS=8-8 NOTIFY_SOURCE=c5-env-health bash "$CLI" "token expires" "renew it" action >/dev/null 2>&1   # out of hours: queued
+[ -s "$TD/st/queue" ] && ok "fixture: an action queued out of hours" || bad "fixture: nothing queued"
+out="$(fail_push bash "$CLI" --flush 2>&1)"; rc=$?
+[ "$rc" = 4 ] && [[ "$out" == *"--flush :: NOT DELIVERED"* ]] && [ -s "$TD/st/queue" ] && ok "--flush, push failed: exit 4, says NOT DELIVERED, the queue is kept" || bad "--flush failed rc=$rc: $out"
+out="$(bash "$CLI" --flush 2>&1)"; rc=$?
+[ "$rc" = 0 ] && [ ! -s "$TD/st/queue" ] && grep -q 'queued out of hours' "$TD/sink" && ok "--flush delivered: exit 0, the queue is empty" || bad "--flush delivered rc=$rc: $out"
+bash "$CLI" "nightly report" "filed" info >/dev/null 2>&1
+# With no NTFY_URL the deployment only logs: no push is due, so a cron --digest keeps exiting 0.
+out="$(env -u NOTIFY_SINK -u NTFY_URL bash "$CLI" --digest 2>&1)"; rc=$?
+[ "$rc" = 0 ] && [ -s "$TD/st/digest" ] && ok "--digest with no NTFY_URL: exit 0, the digest is kept" || bad "--digest log-only rc=$rc: $out"
+out="$(fail_push bash "$CLI" --digest 2>&1)"; rc=$?
+[ "$rc" = 4 ] && [[ "$out" == *"--digest :: NOT DELIVERED"* ]] && [ -s "$TD/st/digest" ] && ok "--digest, push failed: exit 4, the digest is kept" || bad "--digest failed rc=$rc: $out"
+out="$(bash "$CLI" --digest 2>&1)"; rc=$?
+[ "$rc" = 0 ] && [ ! -s "$TD/st/digest" ] && ok "--digest delivered: exit 0" || bad "--digest delivered rc=$rc: $out"
+out="$(bash "$CLI" --digest 2>&1)"; rc=$?
+[ "$rc" = 0 ] && ok "--digest with nothing to send: exit 0" || bad "--digest empty rc=$rc: $out"
+
+# --resolved ends a paged episode with one priority-3 push, and pushes nothing when no page was open.
+out="$(bash "$CLI" --resolved "production down" "answers again" 2>&1)"; rc=$?
+[ "$rc" = 0 ] && [[ "$out" == *"resolved :: DELIVERED to the phone (priority 3)"* ]] && grep -q '^3|\[testrun\] resolved: production down|answers again$' "$TD/sink" \
+  && ok "--resolved after a page: exit 0, one priority-3 push" || bad "--resolved rc=$rc: $out"
+out="$(bash "$CLI" --resolved "production down" "again" 2>&1)"; rc=$?
+[ "$rc" = 0 ] && [[ "$out" == *"no page was open"* ]] && [ "$(grep -c '^3|' "$TD/sink")" = 1 ] \
+  && ok "--resolved with no page open: exit 0, nothing pushed" || bad "--resolved twice rc=$rc: $out"
+bash "$CLI" "relay down" "no answer" page >/dev/null 2>&1
+out="$(fail_push bash "$CLI" --resolved "relay down" "back" 2>&1)"; rc=$?
+[ "$rc" = 1 ] && [[ "$out" == *"resolved :: NOT DELIVERED"* ]] && ok "--resolved, push failed: exit 1, says NOT DELIVERED" || bad "--resolved failed rc=$rc: $out"
+out="$(bash "$CLI" --resolved 2>&1)"; rc=$?
+[ "$rc" = 2 ] && ok "--resolved without a subject: exit 2" || bad "--resolved usage rc=$rc: $out"
+
 # --mute: a value the policy cannot resolve, or one already past, is refused and writes nothing; an
 # epoch and a date string are accepted and stored as the resolved epoch. A relative string stored as
 # given would be re-read later as a new instant ('tomorrow' never expires).

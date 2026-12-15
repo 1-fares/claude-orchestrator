@@ -97,6 +97,7 @@ self_reload_init "$0" "$repo/bin/team-env.sh" "$repo/bin/lib/tmux-submit.sh" "$r
 # shellcheck source=bin/lib/notify.sh
 . "$repo/bin/lib/notify.sh"
 NOTIFY_SOURCE=permission-mode-watchdog
+notify_report_failed() { log "$1"; }   # notify.sh calls this for a push that was due and failed
 
 [ "${PERMISSION_MODE_WATCHDOG_DISABLED:-0}" = "1" ] && exit 0
 

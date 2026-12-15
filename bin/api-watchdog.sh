@@ -323,6 +323,8 @@ self_reload_init "$0" \
 . "$repo/bin/lib/notify.sh"
 NOTIFY_SOURCE=api-watchdog
 notify() { notify_legacy "$@"; }
+# notify.sh calls this for a push that was due and failed.
+notify_report_failed() { echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) $1" >> "$audit_dir/notify.log" 2>/dev/null || true; }
 
 now() { date +%s; }
 iso() { date -u -d "@$1" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -r "$1" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null; }
@@ -444,6 +446,14 @@ persist() {
     > "$f"
 }
 
+# The "ORCHESTRATOR wedged" page is made once per wedge, so its push, if it fails, is made again on
+# later scans until one is delivered or the wedge clears (notify_page_episode in bin/lib/notify.sh).
+wedge_retry_file="$health_dir/orchestrator.wedge-page-retry"
+_wedge_page_text() { printf '%s' "[orchestrator/${TEAM_RUN_ID:-legacy}] ORCHESTRATOR wedged ~$1m; operator intervention needed (see PENDING.md)"; }
+# _wedge_page_clear <name>: the orchestrator's wedge is over (the pane progresses, the turn ended or
+# it is back at its prompt): no further attempt.
+_wedge_page_clear() { [ "$1" != orchestrator ] || notify_page_end "$wedge_retry_file"; }
+
 # send a gentle interrupt + nudge to a wedged role's OWN pane.
 nudge_pane() {
   local wid="$1" mins="$2"
@@ -469,7 +479,7 @@ escalate_stuck() {
     } > "$TEAM_DIR/PENDING.md.tmp.$$" 2>/dev/null \
       && mv -f "$TEAM_DIR/PENDING.md.tmp.$$" "$TEAM_DIR/PENDING.md" 2>/dev/null \
       || rm -f "$TEAM_DIR/PENDING.md.tmp.$$" 2>/dev/null || true
-    notify_operator page "ORCHESTRATOR wedged" "[orchestrator/${TEAM_RUN_ID:-legacy}] ORCHESTRATOR wedged ~${mins}m; operator intervention needed (see PENDING.md)"
+    notify_page_episode "$wedge_retry_file" "ORCHESTRATOR wedged" "$(_wedge_page_text "$mins")"
     status_hook wedged orchestrator "orchestrator made no progress for ~${mins}m while busy; the operator has been asked to intervene"
     return
   fi
@@ -1160,6 +1170,7 @@ scan_once() {
           frozen=$((nowts - fp_since))
           if [ "$prev" = "stuck" ] || [ "$prev" = "stuck-giveup" ] || [ "$prev" = "stuck-giveup-esc" ]; then
             echo "$(iso "$nowts") [$name] RECOVERED-STUCK (transcript: turn ended; the session answered)" >> "$af"
+            _wedge_page_clear "$name"
             status_hook recovered "$name" "turn ended, the session is idle"
             fp_since=$nowts
           elif [ "$frozen" -ge "$stuck_threshold" ]; then
@@ -1180,6 +1191,7 @@ scan_once() {
           # Real progress (or the model responding to our nudge): reset tracking.
           if [ "$prev" = "stuck" ] || [ "$prev" = "stuck-giveup" ] || [ "$prev" = "stuck-giveup-esc" ]; then
             echo "$(iso "$nowts") [$name] RECOVERED-STUCK (pane progressing again)" >> "$af"
+            _wedge_page_clear "$name"
             # No push: a wedge that recovered is not actionable. Logged only.
           fi
           [ "$u_listed" = 1 ] && _native_end "$name" "$nowts" "the pane progresses again"
@@ -1216,6 +1228,8 @@ scan_once() {
             persist "$hf" "stuck-giveup" "$retries" "$last_retry" "$since" "$fp" "$fp_since" "$nudge_fp" "$nudge_count" "$nowts"
             continue
           fi
+          # The orchestrator's own wedge page, if its push failed, is made again here.
+          [ "$name" != orchestrator ] || notify_page_retry "$wedge_retry_file" "ORCHESTRATOR wedged" "$(_wedge_page_text "$mins")"
           # Already gave up and the orchestrator was asked to retire+respawn, but
           # the pane is STILL frozen on the same content (a respawn would change the
           # pane), so the automated recovery did NOT clear it. Once it has stayed
@@ -1274,6 +1288,7 @@ scan_once() {
         rm -f "$health_dir/$name.api-episode" "$health_dir/$name.api-giveup-sent" 2>/dev/null || true
       elif [ "$prev" = "stuck" ] || [ "$prev" = "stuck-giveup" ] || [ "$prev" = "stuck-giveup-esc" ]; then
         echo "$(iso "$nowts") [$name] RECOVERED-STUCK (back at prompt)" >> "$af"
+        _wedge_page_clear "$name"
         # No push: recovery is not actionable. Logged only.
       fi
       # Native usage wait: a listed role back at its prompt with an episode open

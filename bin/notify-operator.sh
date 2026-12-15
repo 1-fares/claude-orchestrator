@@ -17,8 +17,12 @@
 #     (NOTIFY_LOG): <ISO-8601 UTC> | <DECISION> <class> ... <subject> :: <body>
 #   - Exit 0: SENT, or accepted for later delivery or covered by an earlier push
 #     (QUEUED, DIGEST, DEDUPE, MUTED). Exit 3: an action demoted to the digest.
-#     Any other non-zero: NOT delivered (LOG-ONLY: no NTFY_URL or the push
-#     failed; 2: bad class).
+#     Any other non-zero: NOT delivered (1: LOG-ONLY, no NTFY_URL or the push
+#     failed; 2: usage or bad class).
+#   - --flush and --digest exit 4 when a push they made failed; the queued actions
+#     or the digest are kept for the next attempt. Exit 0 otherwise, also with no
+#     NTFY_URL (no push was due). --resolved exits 1 like a notice when its push
+#     failed.
 #
 # Usage: bin/notify-operator.sh "Title" "Message body" [page|action|info]
 
@@ -40,9 +44,18 @@ repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 #                       nothing is written. Actions are dropped (logged MUTED), info still
 #                       goes to the digest, pages go out prefixed [maintenance]
 #   --unmute            remove it
+#   --resolved <subject> [body]  end a paged episode (notify_resolved): one priority-3
+#                       "resolved: <subject>" push when a page for <subject> was sent, else
+#                       CLEARED is logged and nothing is pushed; exit 1 when the push failed
 case "${1:-}" in
-  --digest) notify_digest; exit 0 ;;
-  --flush)  notify_flush;  exit 0 ;;
+  --digest|--flush)
+            # The library's return code, not the shared log: another process may log between our lines.
+            if [ "$1" = --digest ]; then notify_digest; else notify_flush; fi; _rc=$?
+            if [ "$_rc" != 0 ]; then
+              echo "notify-operator.sh: $1 :: NOT DELIVERED: the push to the phone failed; kept for the next attempt (see FLUSH-FAILED, DIGEST-FAILED and PUSH-FAIL in ${NOTIFY_LOG:-the notify log})" >&2
+              exit 4
+            fi
+            exit 0 ;;
   --mute)   [ -n "${2:-}" ] || { echo "usage: notify-operator.sh --mute <until>" >&2; exit 2; }
             if ! until_s="$(notify_mute_epoch "$2")"; then
               echo "notify-operator.sh: --mute: cannot parse '$2'; NOT muted. Give an epoch (date +%s) or a date(1) string such as '2026-09-07 16:00' or '2026-09-07T16:00:00+02:00'." >&2
@@ -56,6 +69,15 @@ case "${1:-}" in
             printf '%s\n' "$until_s" > "$f"
             echo "muted until $(date -u -d "@$until_s" +%Y-%m-%dT%H:%M:%SZ) (epoch $until_s, from '$2'; $f)"; exit 0 ;;
   --unmute) rm -f "${NOTIFY_MUTE_FILE:-$TEAM_DIR/health/maintenance-until}"; echo "unmuted"; exit 0 ;;
+  --resolved) [ -n "${2:-}" ] || { echo "usage: notify-operator.sh --resolved <subject> [body]" >&2; exit 2; }
+            # _NT_RESOLVED is the decision this call logged, not the log's last line.
+            _NT_RESOLVED=""
+            notify_resolved "$2" "${3:-resolved}"
+            case "$_NT_RESOLVED" in
+              *"| RESOLVED page "*)  echo "notify-operator.sh: resolved :: DELIVERED to the phone (priority 3) :: $2"; exit 0 ;;
+              *"| RESOLVED-LOG-ONLY "*) echo "notify-operator.sh: resolved :: NOT DELIVERED: no NTFY_URL is set or the push failed (logged) :: $2" >&2; exit 1 ;;
+              *) echo "notify-operator.sh: resolved :: no page was open for this subject, nothing pushed :: $2"; exit 0 ;;
+            esac ;;
 esac
 
 title="${1:-}"
@@ -63,7 +85,7 @@ message="${2:-}"
 priority="${3:-high}"
 
 if [ -z "$title" ] || [ -z "$message" ]; then
-  echo "usage: notify-operator.sh TITLE MESSAGE [page|action|info]  |  --digest | --flush | --mute <until> | --unmute" >&2
+  echo "usage: notify-operator.sh TITLE MESSAGE [page|action|info]  |  --digest | --flush | --mute <until> | --unmute | --resolved <subject> [body]" >&2
   exit 2
 fi
 

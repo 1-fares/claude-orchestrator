@@ -76,6 +76,7 @@ log() { printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" >> "$LOG" 2>/dev/
 . "$repo/bin/lib/notify.sh"
 NOTIFY_SOURCE=disk-tmp-watchdog
 notify() { notify_legacy "$@"; }
+notify_report_failed() { log "$1"; }   # notify.sh calls this for a push that was due and failed
 
 # band_for <root%> <tmp%> <cur_band> -> FREEZE | WARN | "" (CLEAR). Delegates the raw
 # verdict to disk_tmp_band (lib), then layers hysteresis: when the raw verdict clears,

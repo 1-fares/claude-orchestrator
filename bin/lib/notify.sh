@@ -26,15 +26,28 @@
 # API (TEAM_DIR must be set):
 #   notify_operator <class> <subject> <body> [tags]
 #   notify_resolved <subject> [body]   clears state and drops the subject's queued lines; pushes
-#                                      priority 3 "resolved" if a page was sent. NOTHING in this
-#                                      repository calls it, so no "resolved" push is ever sent;
-#                                      kept for bin/tests/notify.test.sh and for a sender that
-#                                      wants to clear a page or a queued action
-#   notify_flush                       pushes queued actions once working hours begin
-#   notify_digest                      notify_flush, then one silent digest of the info lines
+#                                      priority 3 "resolved" if a page was sent. No daemon in this
+#                                      repository calls it; a sender ends a paged episode with
+#                                      `bin/notify-operator.sh --resolved <subject>`
+#   notify_flush                       pushes queued actions once working hours begin; returns 1
+#                                      when that push failed (the lines stay queued), else 0
+#   notify_digest                      notify_flush, then one silent digest of the info lines;
+#                                      returns 1 when either push failed, else 0. With NTFY_URL
+#                                      unset no push was due: both return 0, the lines are kept
 #   notify_legacy <text>               compatibility shim (see above)
 #   notify_muted                       exit 0 while $NOTIFY_MUTE_FILE names a future instant
 #   notify_mute_epoch <value>          the mute instant as epoch seconds; exit 1 if it does not parse
+#   notify_mute_stored_epoch <value>   the same for a value READ BACK from the mute file: only an
+#                                      epoch or a time with a full calendar date counts
+#   notify_report_failed <text>        defined by the CALLER, optional: called once for every push
+#                                      that was due and failed (a page, an action, the queue flush,
+#                                      the digest, a resolved notice), so every daemon keeps a line
+#                                      in its own log. Not called when NTFY_URL is unset (log only
+#                                      by configuration)
+#   notify_page_episode <retry file> <subject> <body>   a page its sender makes ONCE per episode
+#   notify_page_retry <retry file> <subject> <body>     (a dead session, a wedged orchestrator):
+#   notify_page_end <retry file>                        made again with a backoff while its push
+#                                      fails, until one is delivered or the episode ends
 # Env:
 #   NTFY_URL                 topic; unset = log only (every decision still lands in the log)
 #   NOTIFY_SINK              file; "prio|title|body" appended instead of pushing (tests)
@@ -45,9 +58,13 @@
 #                            NOTIFY_SINK set and NOTIFY_STATE_DIR unset, ${NOTIFY_SINK}.state, so a
 #                            fixture never lands in the digest the daily cron pushes
 #   NOTIFY_MUTE_FILE         default $TEAM_DIR/health/maintenance-until; first line is an epoch
-#                            or a `date -d` string; an operator writes it before planned work
+#                            or a time with a full calendar date (`--mute` writes the epoch); a
+#                            relative value ('+2 hours', 'tomorrow 08:00') is no mute
 #   NOTIFY_HOURS=0700-1900   NOTIFY_DAYS=1-5   NOTIFY_TZ=Europe/Zurich
 #   NOTIFY_ACTION_COOLDOWN_SEC=21600   NOTIFY_PAGE_REPEAT_SEC=1800
+#   NOTIFY_RETRY_STEPS="60 300"  seconds before each further attempt of notify_page_episode's page;
+#                            the last step repeats. Each step is held between NOTIFY_RETRY_MIN
+#                            (60) and a day
 #   NOTIFY_DIGEST_MAX_LINES=1000  cap on the info digest; an append that takes it past the cap
 #                            drops the oldest lines down to 90% of it and logs DIGEST-TRIMMED
 #                            with the count (the digest grows without bound when no --digest
@@ -64,6 +81,7 @@
 #   DECISION: SENT LOG-ONLY DEDUPE MUTED QUEUED DIGEST DEMOTED BAD-CLASS (notify_operator);
 #   RESOLVED RESOLVED-LOG-ONLY CLEARED UNQUEUED UNQUEUE-NOMATCH UNQUEUE-FAILED (notify_resolved);
 #   FLUSHED FLUSH-FAILED DIGEST-SENT DIGEST-FAILED DIGEST-EMPTY (notify_flush, notify_digest);
+#   PAGE-RETRY (notify_page_episode: the push failed, when the next attempt is due);
 #   PUSH-FAIL (a push that curl or the service refused), DIGEST-TRIMMED, LOCK-SKIPPED
 
 _nt_now()  { printf '%s' "${NOTIFY_NOW:-$(date +%s)}"; }
@@ -119,8 +137,9 @@ _nt_locked() {
 }
 
 # notify_mute_epoch <value>: the mute instant as epoch seconds, from an epoch or anything
-# `date -d` accepts; exit 1 when it does not resolve. The one parse behind notify_muted and
-# `notify-operator.sh --mute`, so the CLI refuses exactly what the policy would read as no mute.
+# `date -d` accepts; exit 1 when it does not resolve. The parse behind `notify-operator.sh --mute`,
+# which stores the result as an epoch; a value read back from the file goes through
+# notify_mute_stored_epoch below.
 notify_mute_epoch() {
   case "$1" in
     '') return 1 ;;
@@ -129,10 +148,28 @@ notify_mute_epoch() {
   esac
 }
 
+# NOTIFY_MUTE_DATED_RE (ERE, matched lower case): a full calendar date WITH the year (2026-01-30,
+# 12/08/2026, Dec 8 2026, 8 Dec 2026, `date` output such as Tue Dec 8 07:00:00 CET 2026). Such a
+# value resolves to the same instant at every read: GNU date anchors relative items to the stated
+# date ('2026-01-30 tomorrow' is always 2026-01-31 00:00).
+NOTIFY_MUTE_DATED_RE='[0-9]{4}-[0-9]{1,2}-[0-9]{1,2}|[0-9]{1,2}/[0-9]{1,2}/[0-9]{4}|(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?[[:space:]]+[0-9]{1,2}(st|nd|rd|th)?,?[[:space:]]+([0-9:]+[[:space:]]+([a-z]+[[:space:]]+)?)?[0-9]{4}|[0-9]{1,2}(st|nd|rd|th)?[[:space:]]+(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?,?[[:space:]]+[0-9]{4}'
+# notify_mute_stored_epoch <value>: epoch seconds for a value READ BACK from the mute file; exit 1
+# when it is not an epoch or a dated time. Text with no full date ('+2 hours', 'tomorrow', '23:59')
+# would resolve again at every read and never end, so it is no mute. notify_muted and the
+# standing-rules hook read the file through this one rule; `--mute` writes the resolved epoch.
+notify_mute_stored_epoch() {
+  case "$1" in
+    '') return 1 ;;
+    *[!0-9]*) [[ ${1,,} =~ $NOTIFY_MUTE_DATED_RE ]] || return 1
+              date -d "$1" +%s 2>/dev/null ;;
+    *) printf '%s\n' "$1" ;;
+  esac
+}
+
 notify_muted() {
   local f="${NOTIFY_MUTE_FILE:-${TEAM_DIR:-.}/health/maintenance-until}" v
   [ -f "$f" ] || return 1
-  v="$(notify_mute_epoch "$(head -1 "$f" 2>/dev/null)")" || return 1
+  v="$(notify_mute_stored_epoch "$(head -1 "$f" 2>/dev/null)")" || return 1
   [ "$(_nt_now)" -lt "$v" ]
 }
 
@@ -170,6 +207,18 @@ _nt_action_allowed() {
   return 1
 }
 
+# _nt_report_failed <what>: a push that was due failed. A caller that sources this library and
+# defines notify_report_failed <text> gets one line for it in its own log: a daemon that raises a
+# notice once per state change otherwise keeps no trace of the loss beside the decision log. The
+# CLI bin/notify-operator.sh reports through its exit code instead. With NTFY_URL unset nothing
+# was due (log only by configuration), so nothing is reported.
+_nt_report_failed() {
+  [ -n "${NTFY_URL:-}" ] || return 0
+  declare -F notify_report_failed >/dev/null 2>&1 || return 0
+  notify_report_failed "NOTIFY NOT DELIVERED: the push to the phone failed ($1); see PUSH-FAIL in ${NOTIFY_LOG:-the notify log}" 2>/dev/null || true
+  return 0
+}
+
 notify_operator() {
   local class="${1:-}" subject="${2:-}" body="${3:-}" tags="${4:-}"
   local now key st last title run
@@ -197,6 +246,7 @@ notify_operator() {
         _nt_log "SENT page 5 $subject :: $body"
       else
         _nt_log "LOG-ONLY page $subject :: $body (NOT delivered; repeat window not started, the next attempt retries)"
+        _nt_report_failed "page: $subject"
       fi ;;
     action)
       if notify_muted; then _nt_log "MUTED action $subject :: $body"; return 0; fi
@@ -217,6 +267,7 @@ notify_operator() {
         _nt_log "SENT action 4 $subject :: $body"
       else
         _nt_log "LOG-ONLY action $subject :: $body (NOT delivered; cooldown not started, the next attempt retries)"
+        _nt_report_failed "action: $subject"
       fi ;;
     info)
       _nt_locked digest _nt_digest_add "$(_nt_ts) $subject :: $body"
@@ -225,11 +276,61 @@ notify_operator() {
   esac
 }
 
-# NOTHING CALLS notify_resolved: no sender in this repository reports a recovery, so no
-# "resolved" push is ever sent and a page simply stops repeating once its sender stops calling.
-# Kept, with _nt_unqueue, because bin/tests/notify.test.sh covers both and a sender may use it.
+# _nt_uint <value> <default>: the value when it is a plain number of at most 10 digits, else the
+# default (more digits, read from a file or a setting, would overflow shell arithmetic).
+_nt_uint() { case "$1" in ''|*[!0-9]*|???????????*) printf '%s' "$2" ;; *) printf '%s' "$((10#$1))" ;; esac; }
+
+# THE PAGE MADE ONCE PER EPISODE. notify_operator retries nothing: it leaves the repeat window closed
+# after a failed push, so the next call for the subject goes out. A sender that pages once, when a
+# state begins (the tmux session died, the orchestrator is wedged), makes no next call, and its page
+# was lost for good when that one push failed. Such a sender names a retry file and calls
+#   notify_page_episode  when the episode begins (attempt 1; an old retry file is replaced, so every
+#                        episode starts at the first step)
+#   notify_page_retry    on every later check that finds the episode still open: nothing happens
+#                        until the recorded attempt is due
+#   notify_page_end      when the episode is over
+# After a failed push (LOG-ONLY with NTFY_URL set) the file holds "<next attempt epoch> <attempts
+# made>"; a push that is delivered, or that an earlier one covers, removes it. The steps bound the
+# attempts: with the service down, a 15 s daemon loop would otherwise make 240 an hour, each one
+# waiting for curl. With NTFY_URL unset nothing was due and nothing is retried.
+notify_page_episode() {
+  local f="$1" subject="$2" body="$3" n="${4:-1}" d steps i delay min now
+  _NT_LAST=""
+  notify_operator page "$subject" "$body"
+  d="${_NT_LAST#* | }"; d="${d%% *}"
+  if [ "$d" != LOG-ONLY ] || [ -z "${NTFY_URL:-}" ]; then notify_page_end "$f"; return 0; fi
+  IFS=' ' read -r -a steps <<< "${NOTIFY_RETRY_STEPS:-60 300}"
+  [ "${#steps[@]}" -gt 0 ] || steps=(300)
+  i=$((n - 1)); [ "$i" -lt "${#steps[@]}" ] || i=$((${#steps[@]} - 1))
+  delay="$(_nt_uint "${steps[$i]}" 300)"; min="$(_nt_uint "${NOTIFY_RETRY_MIN:-60}" 60)"
+  [ "$delay" -ge "$min" ] || delay="$min"
+  [ "$delay" -le 86400 ] || delay=86400
+  now="$(_nt_now)"
+  if { printf '%s %s\n' "$((now + delay))" "$n" > "$f"; } 2>/dev/null; then
+    _nt_log "PAGE-RETRY page $subject :: attempt $n not delivered, next attempt in ${delay}s while the condition lasts"
+  else
+    _nt_log "PAGE-RETRY page $subject :: attempt $n not delivered, NO further attempt: cannot write $f"
+  fi
+  return 0
+}
+notify_page_retry() {
+  local at=0 n=1 now
+  [ -f "$1" ] || return 0
+  read -r at n < "$1" 2>/dev/null || true
+  now="$(_nt_now)"; at="$(_nt_uint "$at" 0)"; n="$(_nt_uint "$n" 1)"
+  # No step is longer than a day: a later instant is a damaged file or a clock set back, so it is due.
+  if [ "$now" -lt "$at" ] && [ "$at" -le "$((now + 86400))" ]; then return 0; fi
+  notify_page_episode "$1" "$2" "$3" "$((n + 1))"
+}
+notify_page_end() { [ ! -e "$1" ] || rm -f "$1" 2>/dev/null; return 0; }
+
+# No daemon in this repository calls notify_resolved: none reports a recovery, so a page simply
+# stops repeating once its sender stops calling. A sender that does want to end a paged episode
+# runs `bin/notify-operator.sh --resolved <subject>`. _NT_RESOLVED holds the decision line logged
+# here (RESOLVED, RESOLVED-LOG-ONLY or CLEARED) for that CLI: _NT_LAST is the unqueue line by then.
 notify_resolved() {
   local subject="${1:-}" body="${2:-resolved}" key st
+  _NT_RESOLVED=""
   [ -n "$subject" ] || return 2
   key="$(_nt_key "$subject")"; st="$(_nt_dir)/page.$key"
   if [ -f "$st" ]; then
@@ -238,6 +339,8 @@ notify_resolved() {
   else
     rm -f "$(_nt_dir)/action.$key"; _nt_log "CLEARED $subject :: $body"
   fi
+  _NT_RESOLVED="$_NT_LAST"
+  case "$_NT_RESOLVED" in *"| RESOLVED-LOG-ONLY "*) _nt_report_failed "resolved: $subject" ;; esac
   _nt_unqueue "$subject"
 }
 
@@ -280,10 +383,13 @@ _nt_unqueue_locked() {
   fi
 }
 
+# notify_flush returns 1 when its push was due and failed (FLUSH-FAILED; the lines stay queued),
+# else 0.
 notify_flush() {
   [ -s "$(_nt_dir)/queue" ] || return 0
   _nt_in_hours || return 0
-  _nt_locked queue _nt_flush_locked
+  _nt_locked queue _nt_flush_locked || return 1
+  return 0
 }
 
 # Under the lock: re-read (a concurrent flush may have emptied the queue) and drop only the n lines
@@ -298,13 +404,19 @@ _nt_flush_locked() {
     _nt_log "FLUSHED $n queued actions [queue now $(_nt_qlen)]"
   else
     _nt_log "FLUSH-FAILED $n queued actions [queue now $(_nt_qlen)]"
+    _nt_report_failed "flush of $n queued actions, kept in the queue"
+    [ -z "${NTFY_URL:-}" ] || return 1
   fi
 }
 
+# notify_digest returns 1 when the digest push or the queue flush before it was due and failed,
+# else 0.
 notify_digest() {
-  notify_flush
-  [ -s "$(_nt_dir)/digest" ] || { _nt_log "DIGEST-EMPTY"; return 0; }
-  _nt_locked digest _nt_digest_locked
+  local frc=0
+  notify_flush || frc=1
+  [ -s "$(_nt_dir)/digest" ] || { _nt_log "DIGEST-EMPTY"; return "$frc"; }
+  _nt_locked digest _nt_digest_locked || return 1
+  return "$frc"
 }
 
 _nt_digest_locked() {
@@ -313,7 +425,11 @@ _nt_digest_locked() {
   n=$(wc -l < "$d"); body="$(cut -d' ' -f2- "$d" | head -c 3800)"
   if _nt_push 2 "[${TEAM_RUN_ID:-team}] daily digest: $n info event(s)" "$body" "page_facing_up"; then
     mv -f "$d" "$d.$(TZ="${NOTIFY_TZ:-Europe/Zurich}" date -d "@$(_nt_now)" +%Y%m%d)"; _nt_log "DIGEST-SENT $n items"
-  else _nt_log "DIGEST-FAILED $n items"; fi
+  else
+    _nt_log "DIGEST-FAILED $n items"
+    _nt_report_failed "daily digest of $n items, kept"
+    [ -z "${NTFY_URL:-}" ] || return 1
+  fi
 }
 
 # notify_legacy <text>: the daemons' old notify "<emoji> [daemon/run] text". 🔴 = action,

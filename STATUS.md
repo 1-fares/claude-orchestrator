@@ -119,7 +119,9 @@ dashboard, was built in May 2026 and removed on 2026-10-19: unmaintained,
 unread, about 4 MB of sprite art, and a public HTTP surface to keep closed.
 
 **Operator paging.** `bin/lib/notify.sh` and `bin/notify-operator.sh`: three
-classes (`page`, `action`, `info`), maintenance mute, one log line per decision
+classes (`page`, `action`, `info`), maintenance mute, one log line per decision,
+a failed push reported to its caller, and the team-crash and wedged-orchestrator
+pages made again until delivered
 ([docs/OPERATOR-PAGING.md](./docs/OPERATOR-PAGING.md)).
 
 **Bus for roles and daemons.** `bin/bus-inbox.py` (one listener and a blocking
@@ -137,8 +139,9 @@ clear and re-brief at the next dispatch
 launch", "Clear at the next dispatch" and "Safety and unattended running".
 
 **Observer and capability probe.** `bin/observer.sh` (model-backed adviser and run
-audit, recommends only) and `bin/capability-probe.sh` (privileged-action check,
-[docs/CAPABILITY-PROBE.md](./docs/CAPABILITY-PROBE.md)).
+audit, recommends only; a Stop hook holds the orchestrator's turn end until the
+newest findings are decided) and `bin/capability-probe.sh` (privileged-action
+check, [docs/CAPABILITY-PROBE.md](./docs/CAPABILITY-PROBE.md)).
 
 **Nightly maintenance.** `bin/dreamer.sh` (quiescence-gated ledger consolidation)
 and `bin/night-janitor.sh` (deterministic expiry), both from cron

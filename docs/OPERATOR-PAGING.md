@@ -26,7 +26,7 @@ the history was ntfy's 12-hour cache.
 
 | Class | ntfy priority and phone behaviour | Rule | Rate |
 |---|---|---|---|
-| `page` | 5: long vibration, sound, pop-over | a human must act now: production impact, data exposure, the team dead beyond self-heal, a delivery failure, an outbound message to a recipient outside the allow-list | a repeat for the same subject goes out again once 30 min have passed, for as long as the sender keeps reporting it; no "resolved" push is sent (nothing calls `notify_resolved`); ignores hours; during a mute it still goes, prefixed `[maintenance]` |
+| `page` | 5: long vibration, sound, pop-over | a human must act now: production impact, data exposure, the team dead beyond self-heal, a delivery failure, an outbound message to a recipient outside the allow-list | a repeat for the same subject goes out again once 30 min have passed, for as long as the sender keeps reporting it; a "resolved" push (priority 3) goes out only when a sender runs `bin/notify-operator.sh --resolved <subject>`, which no daemon does; ignores hours; during a mute it still goes, prefixed `[maintenance]` |
 | `action` | 4: vibration, sound, pop-over | a human must act today: only the operator holds the key, credential or decision | one push per subject per 6 h; queued outside Mon-Fri 07:00-19:00 Zurich and flushed by the next in-hours `--flush` or `--digest` (the 08:00 cron below); dropped during a mute (logged) |
 | `info` | 2: silent, hidden until the drawer is pulled | everything else | never pushed on its own; one digest per working day at 08:00 (the cron below); the digest file keeps at most `NOTIFY_DIGEST_MAX_LINES` lines |
 
@@ -45,12 +45,31 @@ failure, not a delivery). DIGEST-TRIMMED records info lines dropped at the diges
 LOCK-SKIPPED a queue or digest write made without its lock. A ping exists when the log says
 SENT; QUEUED and DIGEST mean the policy accepted it and will deliver it on its own schedule.
 
+## A push that fails
+
+A failed push is reported to whoever made it, and it opens no cooldown:
+
+- `bin/notify-operator.sh` exits non-zero and says NOT DELIVERED: 1 for a notice or a
+  `--resolved` whose push failed or that had no `NTFY_URL`, 4 for a `--flush` or `--digest`
+  whose push failed (the queue and the digest are kept), 3 for an action demoted to the digest,
+  2 for a usage error. `--flush` and `--digest` with no `NTFY_URL` exit 0: no push was due.
+- A script that sources `bin/lib/notify.sh` defines `notify_report_failed <text>`; the library
+  calls it once per failed push, and every daemon writes the line to its own log.
+- A sender that repeats its notice while the condition lasts tries again with its next call. The
+  pages for a dead tmux session and for a wedged orchestrator are made once per episode, so they
+  go through `notify_page_episode`, which makes the page again after 60 s, then every 300 s
+  (`NOTIFY_RETRY_STEPS`), until a push is delivered or the episode ends; each failed attempt is
+  a PAGE-RETRY line in the log. Other notices made once per state change (a role stuck past the
+  respawn, a resource band) are not made again; their failed push is in the daemon's log.
+
 ## Maintenance mute
 
 Before planned work an operator runs `bin/notify-operator.sh --mute '2026-09-07 08:30'`
 (or writes the instant to `$TEAM_DIR/health/maintenance-until`). `--mute` takes an epoch or
 any `date -d` string, resolves it once and stores the epoch; a value that does not parse, or
-is not in the future, is refused with exit 2 and nothing is written. Actions are dropped and
+is not in the future, is refused with exit 2 and nothing is written. A value written to the file
+by hand is an epoch or a time with a full calendar date; a relative one (`+2 hours`, `tomorrow
+08:00`) would be resolved again at every read and never end, so it is no mute. Actions are dropped and
 logged MUTED (not queued, not delivered later); info still goes to the digest, which never
 pushes on its own; pages still go, prefixed. `--unmute` ends it early. A relaunch or reboot
 without a mute is the 07:31 row above.
@@ -65,6 +84,7 @@ without a mute is the 07:31 row above.
 | `NOTIFY_HOURS`, `NOTIFY_DAYS`, `NOTIFY_TZ` | `0700-1900`, `1-5`, `Europe/Zurich` | the push window for `action`; outside it actions are queued |
 | `NOTIFY_ACTION_COOLDOWN_SEC` | `21600` | one `action` push per subject per this many seconds |
 | `NOTIFY_PAGE_REPEAT_SEC` | `1800` | a repeated `page` for the same subject goes out again after this many seconds |
+| `NOTIFY_RETRY_STEPS`, `NOTIFY_RETRY_MIN` | `60 300`, `60` | seconds before each further attempt of a page made once per episode whose push failed; the last step repeats, and each is held between the minimum and a day |
 | `NOTIFY_DIGEST_MAX_LINES` | `1000` | cap on the info digest: an append that takes it past the cap drops the oldest lines down to 90% of it and logs DIGEST-TRIMMED with the count; `0` = no cap |
 | `NOTIFY_MUTE_FILE` | `$TEAM_DIR/health/maintenance-until` | the maintenance mute (see above) |
 | `NOTIFY_LOG` | `$TEAM_DIR/reports/operator-pings.log` | the decision log |

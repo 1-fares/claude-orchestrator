@@ -102,6 +102,12 @@ write_state() {
 . "$repo/bin/lib/notify.sh"
 NOTIFY_SOURCE=tmux-watchdog
 notify() { notify_legacy "$@"; }
+notify_report_failed() { echo "$(iso) $1" >> "$af"; }   # notify.sh calls this for a push that was due and failed
+# The TEAM CRASH page is made once per crash, so its push, if it fails, is made again while the
+# session stays gone (notify_page_episode in bin/lib/notify.sh).
+crash_retry_file="$health_dir/tmux-crash.page-retry"
+crash_subject="TEAM CRASH: tmux session died"
+crash_text="[orchestrator/${TEAM_RUN_ID:-legacy}] TEAM CRASH: tmux session $TEAM_SESSION died. Roles lost. Bus may still be running. Recover with: ${TEAM_RUN_ID:+TEAM_RUN_ID=$TEAM_RUN_ID }bin/start-orchestrator.sh goals/<goal>.md"
 
 snapshot() {
   # Capture every window of $TEAM_SESSION to $snap_dir/<window_name>.txt
@@ -307,6 +313,7 @@ while true; do
       # Only the TEAM CRASH below pushes. Logged only.
     fi
     prev_state=ok
+    notify_page_end "$crash_retry_file"
     write_state ok "$nowts" "$since"
     # While the team is actually running, keep the supervisor daemons alive
     # (self-heal): api + compaction watchdogs, the observer, the intake
@@ -328,7 +335,7 @@ while true; do
       if [ "$prev_state" != "crashed" ]; then
         since=$nowts
         echo "$(iso "$nowts") CRASH: tmux session $TEAM_SESSION is GONE but active/ has live entries ($(wc -l < "$TEAM_DIR/active") roles); team is down" >> "$af"
-        notify_operator page "TEAM CRASH: tmux session died" "[orchestrator/${TEAM_RUN_ID:-legacy}] TEAM CRASH: tmux session $TEAM_SESSION died. Roles lost. Bus may still be running. Recover with: ${TEAM_RUN_ID:+TEAM_RUN_ID=$TEAM_RUN_ID }bin/start-orchestrator.sh goals/<goal>.md"
+        notify_page_episode "$crash_retry_file" "$crash_subject" "$crash_text"
         # Drop a marker file so the operator-watching session notices.
         {
           echo "# tmux session crashed"
@@ -345,6 +352,8 @@ while true; do
           echo "  ${TEAM_RUN_ID:+TEAM_RUN_ID=$TEAM_RUN_ID }bin/start-orchestrator.sh goals/<goal>.md"
         } > "$TEAM_DIR/CRASH-DETECTED.md.tmp.$$" \
           && mv -f "$TEAM_DIR/CRASH-DETECTED.md.tmp.$$" "$TEAM_DIR/CRASH-DETECTED.md"
+      else
+        notify_page_retry "$crash_retry_file" "$crash_subject" "$crash_text"
       fi
       prev_state=crashed
       write_state crashed "$nowts" "$since"
@@ -352,6 +361,7 @@ while true; do
       # No active roles; the watchdog still reports state honestly but it's
       # not a crash. This is the normal post-stop-team state.
       prev_state=idle
+      notify_page_end "$crash_retry_file"
       write_state idle "$nowts" "$since"
     fi
   fi

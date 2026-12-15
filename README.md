@@ -908,11 +908,12 @@ gates in [`bin/hooks/`](./bin/hooks) that refuse a whole-file read over 200 line
 outbound message without a logged draft pass, or a thinking-model subagent past its daily
 cap, and that write the subagent call log themselves. The same directory holds the gate on
 `rm` with a glob or a variable in the path, the gate on a kill that could stop the running team
-(`gate-team-kill.sh`), the outbound-reply gate and its send recorder,
-a Stop hook that keeps a role from ending its turn with its bus reader unarmed, and the git
-`pre-push` privacy scan. A gate whose check fails refuses the call, or, where it is meant to
-allow, logs the skip for the observer ([`bin/lib/hook-py.sh`](./bin/lib/hook-py.sh)). Which
-hook goes on which event: [`docs/ENFORCEMENT.md`](./docs/ENFORCEMENT.md).
+(`gate-team-kill.sh`), the outbound-reply gate and its send recorder, two Stop hooks (a role does
+not end its turn with its bus reader unarmed, nor the orchestrator with the observer's newest
+findings undecided), and the git `pre-push` privacy scan. A gate whose check fails refuses the
+call, or, where it is meant to allow, logs the skip for the observer
+([`bin/lib/hook-py.sh`](./bin/lib/hook-py.sh)). Which hook goes on which event:
+[`docs/ENFORCEMENT.md`](./docs/ENFORCEMENT.md).
 
 ### The observer audit
 

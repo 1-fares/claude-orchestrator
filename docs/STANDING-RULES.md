@@ -63,7 +63,8 @@ Settings example (project `.claude/settings.json`):
   "PostToolUseFailure": [
     {"matcher": "Bash", "hooks": [{"type": "command", "command": "$HOME/<engine>/bin/hooks/tool-cap-explain.sh post", "timeout": 10}]}
   ],
-  "Stop": [{"hooks": [{"type": "command", "command": "$HOME/<engine>/bin/hooks/stop-bus-reader.sh", "timeout": 10}]}]
+  "Stop": [{"hooks": [{"type": "command", "command": "$HOME/<engine>/bin/hooks/stop-bus-reader.sh", "timeout": 10},
+                      {"type": "command", "command": "$HOME/<engine>/bin/hooks/stop-observer-disposition.sh", "timeout": 10}]}]
 }}
 ```
 
@@ -73,7 +74,9 @@ stopped a process at the role's memory cap while the command ran. It needs all t
 PostToolUse.
 
 `stop-bus-reader.sh` (Stop) keeps a role from ending its turn with its bus reader unarmed;
-see `docs/BUS-INBOX.md`. The connector tool names are those of the ms365 connector the
+see `docs/BUS-INBOX.md`. `stop-observer-disposition.sh` (Stop) keeps the orchestrator from ending
+its turn while the observer's newest pass asks for a decision that `observer/dispositions.md` does
+not hold; see `docs/ENFORCEMENT.md`. The connector tool names are those of the ms365 connector the
 outbound hooks read (`teams_chat_send`, `mail_forward`, ...); `<connector>` is the MCP server
 name. Two files in `bin/hooks/` are not Claude Code hooks: `hooks-common.sh` is sourced by
 the hooks above, and `pre-push` is a git hook (install it as its header says).

@@ -62,10 +62,11 @@ deviations() {
     [ "$pushes" -ge 3 ] && echo "NOTE rule 1: $pushes pushes to the phone today; each must have been a page or action a human had to act on."
   fi
   mute="$_td/health/maintenance-until"
-  # First line: an epoch or a `date -d` string. notify_mute_epoch is the parse the notifier
-  # itself uses (`date -d` alone rejects a bare epoch); the library is read only when a mute exists.
+  # First line: an epoch or a time with a full calendar date. notify_mute_stored_epoch is the
+  # reader notify_muted uses, so this note shows exactly when pushes are held (a relative value
+  # such as '+2 hours' is no mute there either); the library is read only when a mute exists.
   if [ -f "$mute" ] && . "$(dirname "${BASH_SOURCE[0]}")/../lib/notify.sh" 2>/dev/null; then
-    muted_until="$(head -1 "$mute")"; mu_s="$(notify_mute_epoch "$muted_until")" || mu_s=0
+    muted_until="$(head -1 "$mute")"; mu_s="$(notify_mute_stored_epoch "$muted_until")" || mu_s=0
     [ "$mu_s" -gt "$(date +%s)" ] && echo "NOTE rule 3: maintenance mute active until $muted_until."
   fi
   if [ -f "$_repo/CLAUDE.md" ] && [ "$(wc -c < "$_repo/CLAUDE.md")" -gt 32000 ]; then echo "DEVIATION rule 7: CLAUDE.md is $(( $(wc -c < "$_repo/CLAUDE.md") / 4000 ))k tokens, over the 8k a memory file may have at start; trim it."; fi

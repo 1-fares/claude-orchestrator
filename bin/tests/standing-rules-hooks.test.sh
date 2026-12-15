@@ -62,6 +62,9 @@ printf '%s\n' "$(( $(date +%s) - 60 ))" > "$S/td/health/maintenance-until"
 out="$(dev)"; [[ "$out" != *"rule 3"* ]] && ok "past epoch mute silent" || bad "past mute reported: $out"
 printf 'next tuesdai\n' > "$S/td/health/maintenance-until"
 out="$(dev)"; [[ "$out" != *"rule 3"* ]] && ok "unparseable mute silent" || bad "garbage mute reported: $out"
+# A relative value resolves anew at every read and never ends: no mute for the pages, so no note.
+printf '+2 hours\n' > "$S/td/health/maintenance-until"
+out="$(dev)"; [[ "$out" != *"rule 3"* ]] && ok "relative mute value silent (the pages read it as no mute)" || bad "relative mute reported: $out"
 
 echo "3. rule 5: one log line per Fable call"
 { calls 19; manual 19; } > "$LOG"
