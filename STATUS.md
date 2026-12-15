@@ -100,9 +100,9 @@ poller if one dies.
   and cancels the auto-mode classifier gate; never confirms a prompt.
 - `chrome-supervisor.sh`: un-wedges roles hung on a chrome MCP call.
 - Resource guards: host-RAM OOM watchdog and disk/tmp guard (which also rotates
-  the run logs). `bin/gates/heavy-work-gate.sh` reads their bands; nothing calls
-  it automatically, it is available for a role or a brief's `verify:` line to call
-  before heavy local work.
+  the run logs). `bin/gates/heavy-work-gate.sh` reads their bands; the heavy-run
+  queue (`bin/heavy-run.sh`) asks it before each run, and a role or a brief's
+  `verify:` line can call it before heavy local work.
 
 **Tiered model policy + token economy.** `model_for()` is a judgment-density tier
 table (top tier for orchestrator / communicator / reviewers / testers /

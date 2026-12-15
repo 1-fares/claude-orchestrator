@@ -232,7 +232,9 @@ printf '%s\n' "$_SR_BASELINE" > "$_COMPACT_VERF" 2>/dev/null || true
 # ends it with the daemon. That sleep is started with the lock fd closed, so it never holds the flock; the lock is
 # released the moment this bash exits. Trap TERM/INT explicitly so the EXIT trap runs on signal, not just on a normal
 # return; `wait` is interrupted by a trapped signal, so a TERM during the sleep takes effect at once.
-_compact_cleanup() { rm -f "$_COMPACT_PIDF" 2>/dev/null; pkill -P $$ 2>/dev/null || true; }
+# The cleanup ignores TERM and INT first: a second one (timeout signals its child and then its whole process group)
+# would run the `exit 0` trap inside it and leave the pidfile behind.
+_compact_cleanup() { trap '' TERM INT; rm -f "$_COMPACT_PIDF" 2>/dev/null; pkill -P $$ 2>/dev/null || true; }
 trap _compact_cleanup EXIT
 trap 'exit 0' TERM INT
 # _interruptible_sleep <seconds>: the inter-pass sleep. Bash runs a TERM/INT trap only after a FOREGROUND child returns,

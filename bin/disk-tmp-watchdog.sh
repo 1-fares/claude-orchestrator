@@ -61,7 +61,8 @@ if command -v flock >/dev/null 2>&1 && exec 204>"$_DTW_LOCK"; then
 fi
 _DTW_PIDF="${DTW_PIDFILE:-${TEAM_DIR:-.}/disk-tmp-watchdog.pid}"
 echo $$ > "$_DTW_PIDF" 2>/dev/null || true
-_dtw_cleanup() { rm -f "$_DTW_PIDF" 2>/dev/null; pkill -P $$ 2>/dev/null || true; }
+# TERM and INT are ignored first: a second one would run the `exit 0` trap inside the cleanup and leave the pidfile.
+_dtw_cleanup() { trap '' TERM INT; rm -f "$_DTW_PIDF" 2>/dev/null; pkill -P $$ 2>/dev/null || true; }
 trap _dtw_cleanup EXIT
 trap 'exit 0' TERM INT
 _dtw_sleep() { sleep "$1" 204>&- & wait "$!" 2>/dev/null; }

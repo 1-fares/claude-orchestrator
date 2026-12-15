@@ -287,7 +287,7 @@ if [ "$once" = 0 ]; then
     fi
   fi
   echo $$ > "$watchdog_pidf"
-  trap 'rm -f "$watchdog_pidf"' EXIT
+  trap 'trap "" TERM INT; rm -f "$watchdog_pidf"' EXIT   # a second TERM would cut the cleanup short
 fi
 
 # Build a single extended-regex from the patterns file (comments + blank ignored).

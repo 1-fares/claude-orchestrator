@@ -258,7 +258,8 @@ Detail for each entry: the README section named, a doc, or the script header.
   auditor; recommends, never acts; README "The observer audit").
 - `bin/gates/heavy-work-gate.sh [--label X]`: exits 1 while host RAM or disk/tmp
   headroom is in a warn or freeze band; run it before heavy local work.
-- `bin/heavy-run.sh --label '<what>' -- <command>` (and `--status`): runs a test
+- `bin/heavy-run.sh --label '<what>' -- <command>` (and `--status`; `--solo`
+  holds every slot, for timing measurements): runs a test
   suite, headless browser or image build in a team-wide slot once memory, load
   and the host bands allow; `bin/hooks/gate-heavy-run.sh` refuses heavy commands
   started otherwise; bounds and the heavy list in `config/heavy-runs.conf`.
