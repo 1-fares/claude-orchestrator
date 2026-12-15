@@ -570,10 +570,13 @@ prompt. That is safe only in a trusted local environment.
   first-come queue for at most `HEAVY_MAX_WAIT_S`, then exits 75 and tells the
   orchestrator. A run that holds its slot long is reported once, and
   containers it leaves running are named. `heavy-run.sh --status` shows
-  holders, waiters and why each waits. A run with no memory limit on its
-  cgroup path gets a transient user scope (`MemoryMax`, `MemorySwapMax=512M`).
-  Bounds, the heavy list and how the defaults were measured:
-  [`config/heavy-runs.conf`](./config/heavy-runs.conf);
+  holders, waiters and why each waits. `--solo` (timing measurements) waits
+  until every slot is free and holds them all. Each run leaves one line in
+  `health/heavy-run.jsonl` with its wait, hold, wait reasons, exit code and
+  CPU time, so a run that holds a slot without working shows. A run with no
+  memory limit on its cgroup path gets a transient user scope (`MemoryMax`,
+  `MemorySwapMax=512M`). Bounds, the heavy list and how the defaults were
+  measured: [`config/heavy-runs.conf`](./config/heavy-runs.conf);
   `$DEPLOY_DIR/heavy-runs.conf` takes precedence. The PreToolUse hook
   `bin/hooks/gate-heavy-run.sh` refuses a heavy command started any other way
   ([`docs/STANDING-RULES.md`](./docs/STANDING-RULES.md) for the wiring).

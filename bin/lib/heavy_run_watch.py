@@ -14,7 +14,11 @@ Own session, TERM/INT/HUP ignored: a signal to heavy-run.sh's process group does
 Limits: a process that makes a session of its own (setsid, a daemon) leaves the command's session and is not
 followed; a process that survives 30 s of KILL (uninterruptible sleep) is left and the slot freed, with a line on
 stderr.
+Arguments: <jsonl file> <run-end JSON>. heavy-run.sh writes the run's end line itself and then "done" on stdin; a pipe
+that closes without "done" means it was killed, so this appends the line, with rc "runner-killed".
 """
+import datetime
+import json
 import os
 import re
 import signal
@@ -82,6 +86,22 @@ def sweep(sid, me):
     sys.stderr.write(f"heavy-run watch: session {sid} still has {members(sid, me)} after KILL; slot freed\n")
 
 
+def end_line(path, base):
+    """Append the end line of a run whose heavy-run.sh is gone. Best effort, as heavy-run.sh's own records are."""
+    try:
+        rec = json.loads(base)
+        start = int(rec.pop("start_s"))
+        now = datetime.datetime.now(datetime.timezone.utc)
+        ts = now.strftime("%Y-%m-%dT%H:%M:%SZ")
+        rec = {"ts": ts, **rec, "end": ts, "hold_s": str(max(0, int(now.timestamp()) - start)),
+               "rc": "runner-killed", "cpu_s": ""}
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "a") as f:
+            f.write(json.dumps(rec) + "\n")
+    except Exception as exc:
+        sys.stderr.write(f"heavy-run watch: end line not written: {exc!r}\n")
+
+
 def main():
     for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP, signal.SIGPIPE):
         signal.signal(s, signal.SIG_IGN)
@@ -90,18 +110,21 @@ def main():
     except OSError:
         pass
     say("ready")
-    sid = None
+    sid, done = None, False
     try:
         first = sys.stdin.readline().strip()
+        done = first == "done"
         if first.isdigit():
             sid = int(first)
             say(f"sid {sid}")
-        while sys.stdin.read(65536):
-            pass
+        for line in sys.stdin:      # until heavy-run.sh closes the pipe or is gone
+            done = done or line.strip() == "done"
     except Exception as exc:   # whatever went wrong while reading, a known session is still swept
         sys.stderr.write(f"heavy-run watch: {exc!r}\n")
     if sid is not None:
         sweep(sid, os.getpid())
+    if not done and len(sys.argv) == 3:
+        end_line(sys.argv[1], sys.argv[2])
     return 0
 
 
