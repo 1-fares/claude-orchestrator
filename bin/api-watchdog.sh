@@ -77,18 +77,33 @@
 #      config/usage-native.roles or the deployment's own) must run with
 #      CLAUDE_CODE_RETRY_WATCHDOG=1 in its environment, set by its launch: Claude
 #      Code then waits out the limit itself behind a banner ("Weekly limit
-#      reached · retrying in 3m 0s · attempt 1/300", NATIVE_USAGE_RE) and a typed
-#      key would disturb it. The banner classifies stalled-usage on any role and
-#      the health file says "native": true; entry, wall read, paging, status hook
-#      and logging are as above. For a LISTED role the watchdog types nothing (no
-#      Escape, no "try again", no "looks hung" nudge, no stuck escalation, no
-#      API-stall retry) while the banner shows or the account's limit stands
-#      (usage_wall_state, bin/lib/usage-wall.sh); it logs "usage-wait native, not
-#      typed". If the role still waits, on the banner or idle at its prompt,
-#      NATIVE_USAGE_FALLBACK_SEC after the limit cleared, ONE "try again" is typed
-#      for the episode: the native wait resumes at the announced reset and misses
-#      an early end such as an account switch. A listed role that shows the old
-#      dialog instead is not in the native wait (its environment lacks the
+#      reached · retrying in 3m 0s · attempt 1/300", NATIVE_USAGE_RE). The banner
+#      classifies stalled-usage on any role and the health file says "native":
+#      true; entry, wall read, paging, status hook and logging are as above. For a
+#      LISTED role the watchdog types nothing (no Escape, no "try again", no
+#      "looks hung" nudge, no stuck escalation, no API-stall retry) while the
+#      account's limit stands (usage_wall_state, bin/lib/usage-wall.sh); it logs
+#      "usage-wait native, not typed".
+#      The native wait does not catch an early end of the limit. Measured on a
+#      live pane after an account switch: its own recheck retried twice in 16
+#      minutes and went back to "retrying in 5h (10am)", the reset of the old
+#      account, each time; lines typed into it were only queued ("Queued · ctrl+x
+#      ctrl+s to send now"). Ctrl+x ctrl+s ended the wait and sent the queued
+#      lines as a new turn. So once the limit reads clear on two scans (or one
+#      reading is NATIVE_CLEAR_CONFIRM_SEC old) while the banner announces its
+#      retry more than NATIVE_RESET_GRACE_SEC away (an early end), the role is
+#      RELEASED: "try again" is typed and the send-now chord the pane shows is
+#      pressed. A limit that cleared at its reset is left to Claude Code for the
+#      grace and released only if the banner is still up after it. A release is
+#      read back NATIVE_RELEASE_CHECK_SEC later; one that did not take (banner
+#      still up) is repeated once, then nothing more is typed in the episode and
+#      the orchestrator is told once in its pane ("GAVE UP"). A listed role idle
+#      at its prompt, off the banner, NATIVE_USAGE_FALLBACK_SEC after the limit
+#      cleared gets the same release. Every release is logged "RELEASE n/2".
+#      Text in the role's input box that is not ours (a draft) gets no key at all:
+#      the send-now chord would send it as the new turn (measured on 2.1.337);
+#      GAVE UP then says that a draft is in the box. A listed role that shows the
+#      old dialog instead is not in the native wait (its environment lacks the
 #      variable) and is typed into as above. An unlisted role is handled as
 #      before, also when it shows the banner.
 #
@@ -119,8 +134,15 @@
 #   API_WATCHDOG_BUS_SINK=<file> tests: bus lines are appended here instead of sent;
 #                             without it a real send also needs $TEAM_DIR/state.md
 #   USAGE_RETRY_SEC=300       flat cadence for usage-limit dialog recovery retries
-#   NATIVE_USAGE_FALLBACK_SEC=900  a role on the usage-native list still waiting this long
-#                             after the account's limit cleared gets one "try again" (E, NATIVE WAIT)
+#   NATIVE_CLEAR_CONFIRM_SEC=60  one clear reading of the account's limit this old counts as
+#                             confirmed; otherwise a second scan confirms it (E, NATIVE WAIT)
+#   NATIVE_RESET_GRACE_SEC=120  a banner announcing its retry within this is not an early end;
+#                             also the time Claude Code gets to resume after the reset
+#   NATIVE_RELEASE_CHECK_SEC=60  a release did not take when the banner is still up this long after it
+#   NATIVE_USAGE_FALLBACK_SEC=900  a listed role idle at its prompt, off the banner, this long
+#                             after the account's limit cleared is released
+#   NATIVE_SEND_NOW_KEYS="C-x C-s"  tmux keys that end the native wait, used when the pane shows
+#                             the banner but no queue hint (the hint's own chord comes first)
 #   USAGE_NATIVE_ROLES_FILE   the usage-native role list (default: see bin/lib/usage-native.sh)
 #   USAGE_WALL_PROJECTS_DIR   transcripts read for the account's limit (default ~/.claude/projects)
 #   USAGE_PUSH_DEDUPE_SEC=3600  min seconds between usage-stall entry notices per role
@@ -180,12 +202,16 @@ bus_sink="${API_WATCHDOG_BUS_SINK:-}"
 # is cheap and idempotent (Escape + "try again" while the dialog is up just
 # re-opens it), and the outage ends on the account's schedule, not ours.
 usage_retry_sec="${USAGE_RETRY_SEC:-300}"
-# Native usage wait (section E): how long after the account's limit cleared a
-# listed role may still wait before the one fallback "try again" of its episode.
-# The native wait resumes within a second of the announced reset (measured on a
-# live pane), so a role still waiting this long after the limit cleared missed an
-# early end.
+# Native usage wait (section E): the release of a listed role whose limit ended.
+# Confirmation of the clear reading, the grace for a limit that cleared at its
+# reset (the native wait resumes within a second of the announced reset, measured
+# on a live pane), the read-back of a release, and the fallback for a listed role
+# idle off the banner.
+native_confirm_sec="${NATIVE_CLEAR_CONFIRM_SEC:-60}"
+native_grace_sec="${NATIVE_RESET_GRACE_SEC:-120}"
+native_check_sec="${NATIVE_RELEASE_CHECK_SEC:-60}"
 native_fallback_sec="${NATIVE_USAGE_FALLBACK_SEC:-900}"
+native_send_now_default="${NATIVE_SEND_NOW_KEYS:-C-x C-s}"
 
 # The flat cadence above was written for the FIVE-HOUR session limit, which
 # clears on its own inside a shift. A seven-day limit does not: it clears when
@@ -530,7 +556,7 @@ usage_wake_orchestrator() {
   case "$owlast" in ''|*[!0-9]*) owlast=0;; esac
   ostate="$(jq -r '.state // "unknown"' "$health_dir/orchestrator.json" 2>/dev/null)"
   if [ "$ostate" != "stalled-usage" ] && [ $((nowts - owlast)) -ge "${USAGE_WAKE_DEDUPE_SEC:-3600}" ]; then
-    tmux_submit "$TEAM_SESSION:orchestrator" "[watchdog] role '$name' recovered from a usage-limit stall; the usage outage may be over. Check $TEAM_DIR/health/, re-read the ledger, reconcile unit statuses against what is actually committed, and re-dispatch anything in flight."
+    tmux_submit "$TEAM_SESSION:orchestrator" "[watchdog] role '$name' recovered from a usage-limit stall; the usage outage may be over. Check $TEAM_DIR/health/, re-read the ledger, reconcile unit statuses against what is actually committed, and re-dispatch anything in flight. bin/usage-wait-check.sh lists any role still in a usage wait."
     echo "$nowts" > "$owf"
     echo "$(iso "$nowts") [$name] USAGE-WAKE sent to orchestrator" >> "$log"
   fi
@@ -538,63 +564,128 @@ usage_wake_orchestrator() {
 
 # ---- Native usage wait (section E, NATIVE WAIT) ------------------------------
 # For a role on the usage-native list only. One episode record per role,
-# health/<role>.usage-native: "<opened> <walled> <clear> <fallback>", epochs, 0 =
-# not yet; "0 0 0 0" (or no file) = no episode.
+# health/<role>.usage-native:
+#   "<opened> <walled> <clear> <rel1> <rel2> <seen> <wreset> <spent> <draft>"
+# epochs, counts or flags, 0 = not yet; all 0 (or no file) = no episode. A record
+# of the earlier 4-field layout reads its fallback epoch as rel1.
 #   opened    the scan that opened the episode
 #   walled    the last scan at which usage_wall_state said the limit stands
 #   clear     the first scan at which it said clear after the limit stood (back
 #             to 0 when it stands again)
-#   fallback  when the one fallback "try again" of the episode was sent
+#   rel1 rel2 when release 1 and release 2 were typed (at most two per episode)
+#   seen      how many scans in a row read the limit clear since <clear>
+#   wreset    the reset the last standing reading named (used when the banner's
+#             own retry time cannot be read)
+#   spent     when the episode was given up after release 2 did not take
+#   draft     1 when the last release found text in the box that is not ours
 # Opened by the first decision about a listed role at a usage limit; closed
 # (reset in place) by real progress (paths B and C) or at the prompt once nothing
-# is left to do (path C). Without a limit on record there is no clear time to
-# count from, so no fallback: the native wait then ends by itself at the reset.
+# is left to do (path C). Without a limit on record there is no clear reading to
+# act on, so no release: the native wait then ends by itself at the reset.
 
-# _native_read <role>: nt_opened nt_walled nt_clear nt_fallback from the record
-# (0 when absent or malformed).
+# _native_read <role>: the nt_* fields of the record (0 when absent or malformed).
 _native_read() {
-  nt_opened=0; nt_walled=0; nt_clear=0; nt_fallback=0
+  local v
+  nt_opened=0; nt_walled=0; nt_clear=0; nt_rel1=0; nt_rel2=0; nt_seen=0; nt_wreset=0; nt_spent=0; nt_draft=0
   [ -r "$health_dir/$1.usage-native" ] \
-    && read -r nt_opened nt_walled nt_clear nt_fallback < "$health_dir/$1.usage-native" 2>/dev/null
-  case "${nt_opened:-}" in ''|*[!0-9]*) nt_opened=0 ;; esac
-  case "${nt_walled:-}" in ''|*[!0-9]*) nt_walled=0 ;; esac
-  case "${nt_clear:-}" in ''|*[!0-9]*) nt_clear=0 ;; esac
-  case "${nt_fallback:-}" in ''|*[!0-9]*) nt_fallback=0 ;; esac
+    && read -r nt_opened nt_walled nt_clear nt_rel1 nt_rel2 nt_seen nt_wreset nt_spent nt_draft \
+         < "$health_dir/$1.usage-native" 2>/dev/null
+  for v in nt_opened nt_walled nt_clear nt_rel1 nt_rel2 nt_seen nt_wreset nt_spent nt_draft; do
+    case "${!v:-}" in ''|*[!0-9]*) printf -v "$v" 0 ;; esac
+  done
   return 0
 }
-_native_write() { printf '%s %s %s %s\n' "$nt_opened" "$nt_walled" "$nt_clear" "$nt_fallback" > "$health_dir/$1.usage-native" 2>/dev/null || true; }
+_native_write() {
+  printf '%s %s %s %s %s %s %s %s %s\n' "$nt_opened" "$nt_walled" "$nt_clear" "$nt_rel1" "$nt_rel2" "$nt_seen" \
+    "$nt_wreset" "$nt_spent" "$nt_draft" > "$health_dir/$1.usage-native" 2>/dev/null || true
+}
 _native_open() { _native_read "$1"; [ "$nt_opened" -gt 0 ]; }
 
-# _native_end <role> <now> <why>: close an open episode in place, logging it.
+# _native_end <role> <now> <why>: close an open episode in place, logging it
+# (with the release that preceded it).
 _native_end() {
+  local after=""
   _native_open "$1" || return 0
-  printf '0 0 0 0\n' > "$health_dir/$1.usage-native" 2>/dev/null || true
+  if [ "$nt_rel2" -gt 0 ]; then after="; after release 2/2 at $(iso "$nt_rel2")"
+  elif [ "$nt_rel1" -gt 0 ]; then after="; after release 1/2 at $(iso "$nt_rel1")"; fi
+  printf '0 0 0 0 0 0 0 0 0\n' > "$health_dir/$1.usage-native" 2>/dev/null || true
   printf '0\n' > "$health_dir/$1.usage-native-log" 2>/dev/null || true
-  echo "$(iso "$2") [$1] usage-wait native episode closed ($3)" >> "$audit_dir/$1.log"
+  echo "$(iso "$2") [$1] usage-wait native episode closed ($3$after)" >> "$audit_dir/$1.log"
 }
 
-# _native_decide <role> <now>: open the episode if needed, read the account's
-# limit, update the record, and set nd_act to
-#   hold      type nothing (nd_why says why)
-#   fallback  send the one fallback "try again" of the episode (nd_why says why)
+# _native_decide <role> <now> <where> [<retry-in>]: open the episode if needed,
+# read the account's limit, update the record, and set nd_act (nd_why says why) to
+#   hold      type nothing
+#   release   type "try again" and press the send-now chord (_native_release);
+#             nd_n is the release number, 1 or 2
+#   spent     release 2 did not take: report it once (_native_spent); every later
+#             scan holds
+# <where> is "banner" (the native banner is on screen; <retry-in> is its announced
+# retry in seconds, empty when it cannot be read) or "idle" (at the prompt, off
+# the banner).
+#   The limit stands, is unknown, or is not on record: hold.
+#   Clear, not confirmed (one reading, younger than NATIVE_CLEAR_CONFIRM_SEC): hold.
+#   Clear, confirmed, the banner's retry more than NATIVE_RESET_GRACE_SEC away: the
+#     limit ended early (an account switch), release now.
+#   Clear, confirmed, the banner retrying within the grace: the limit cleared at
+#     its reset and Claude Code resumes by itself; release only if the banner is
+#     still up NATIVE_RESET_GRACE_SEC after the clear reading.
+#   Idle at the prompt: release NATIVE_USAGE_FALLBACK_SEC after the clear reading.
+#   The banner still up NATIVE_RELEASE_CHECK_SEC after release 1: release 2. The
+#     same after release 2: reported once, then nothing more in the episode.
 _native_decide() {
-  local name="$1" t="$2" rc
+  local name="$1" t="$2" where="$3" rin="${4:-}" ws rc early=0 wr
   _native_read "$name"
-  [ "$nt_opened" -gt 0 ] || { nt_opened=$t; nt_walled=0; nt_clear=0; nt_fallback=0; }
-  usage_wall_state "$t" >/dev/null; rc=$?
-  if [ "$rc" = 0 ]; then nt_walled=$t; nt_clear=0
-  elif [ "$rc" = 1 ] && [ "$nt_walled" -gt 0 ] && [ "$nt_clear" -eq 0 ]; then nt_clear=$t; fi
-  _native_write "$name"
-  nd_act=hold
+  [ "$nt_opened" -gt 0 ] || {
+    nt_opened=$t; nt_walled=0; nt_clear=0; nt_rel1=0; nt_rel2=0; nt_seen=0; nt_wreset=0; nt_spent=0; nt_draft=0; }
+  ws="$(usage_wall_state "$t")"; rc=$?
+  if [ "$rc" = 0 ]; then
+    nt_walled=$t; nt_clear=0; nt_seen=0
+    read -r _ _ wr <<<"$ws"; case "${wr:-}" in ''|*[!0-9]*) ;; *) nt_wreset=$wr ;; esac
+  elif [ "$rc" = 1 ] && [ "$nt_walled" -gt 0 ]; then
+    if [ "$nt_clear" -eq 0 ]; then nt_clear=$t; nt_seen=1; else nt_seen=$((nt_seen + 1)); fi
+  fi
+  nd_act=hold; nd_n=0
   if [ "$rc" = 0 ]; then nd_why="the account's limit stands"
   elif [ "$rc" != 1 ]; then nd_why="the account's limit is unknown (the transcript reader failed)"
-  elif [ "$nt_walled" -eq 0 ]; then nd_why="no limit on record in this episode, so no clear time to count from"
-  elif [ "$nt_fallback" -gt 0 ]; then nd_why="the one fallback try again of this episode was sent at $(iso "$nt_fallback")"
+  elif [ "$nt_walled" -eq 0 ]; then nd_why="no limit on record in this episode, so no clear reading to act on"
+  elif [ "$nt_rel2" -gt 0 ]; then
+    nd_why="both releases of this episode were sent ($(iso "$nt_rel1"), $(iso "$nt_rel2")); nothing more is typed"
+    if [ "$where" = banner ] && [ "$nt_spent" -eq 0 ] && [ $((t - nt_rel2)) -ge "$native_check_sec" ]; then
+      nt_spent=$t; nd_act=spent
+      nd_why="release 2/2 at $(iso "$nt_rel2") did not take: the banner still shows $((t - nt_rel2))s later"
+    fi
+  elif [ "$nt_rel1" -gt 0 ]; then
+    if [ "$where" != banner ]; then nd_why="release 1/2 was sent at $(iso "$nt_rel1")"
+    elif [ $((t - nt_rel1)) -lt "$native_check_sec" ]; then
+      nd_why="release 1/2 was sent at $(iso "$nt_rel1"); read back after ${native_check_sec}s"
+    else
+      nd_act=release; nd_n=2
+      nd_why="release 1/2 at $(iso "$nt_rel1") did not take: the banner still shows $((t - nt_rel1))s later"
+    fi
+  elif [ "$nt_seen" -lt 2 ] && [ $((t - nt_clear)) -lt "$native_confirm_sec" ]; then
+    nd_why="the limit reads clear since $(iso "$nt_clear"); waiting for a second reading"
+  elif [ "$where" = banner ]; then
+    if [ -n "$rin" ]; then [ "$rin" -gt "$native_grace_sec" ] && early=1
+    elif [ "$nt_wreset" -gt $((t + native_grace_sec)) ]; then early=1; fi
+    if [ "$early" = 1 ]; then
+      nd_act=release; nd_n=1
+      nd_why="the limit reads clear since $(iso "$nt_clear") (confirmed) while"
+      if [ -n "$rin" ]; then nd_why="$nd_why the banner announces its retry in ${rin}s: the limit ended early"
+      else nd_why="$nd_why the reset on record is $(iso "$nt_wreset"): the limit ended early"; fi
+    elif [ $((t - nt_clear)) -lt "$native_grace_sec" ]; then
+      nd_why="the limit cleared at its reset $((t - nt_clear))s ago; Claude Code resumes by itself, release only if the banner is still up after ${native_grace_sec}s"
+    else
+      nd_act=release; nd_n=1
+      nd_why="the limit cleared at its reset $((t - nt_clear))s ago and the banner still shows"
+    fi
   elif [ $((t - nt_clear)) -lt "$native_fallback_sec" ]; then
-    nd_why="the limit cleared $(( (t - nt_clear) / 60 ))m ago; fallback after $((native_fallback_sec / 60))m"
+    nd_why="the limit cleared $(( (t - nt_clear) / 60 ))m ago; release after $((native_fallback_sec / 60))m"
   else
-    nd_act=fallback; nd_why="the limit cleared $(( (t - nt_clear) / 60 ))m ago and the role still waits"
+    nd_act=release; nd_n=1
+    nd_why="the limit cleared $(( (t - nt_clear) / 60 ))m ago and the role still idles"
   fi
+  _native_write "$name"
 }
 
 # _native_hold_log <role> <now> <text>: an audit line for a hold, at most once
@@ -607,25 +698,92 @@ _native_hold_log() {
   echo "$(iso "$2") [$1] $3" >> "$audit_dir/$1.log"
 }
 
-# _native_fallback <role> <window-id> <pane-text> <now> <why>: the one fallback
-# "try again" of the episode, typed like the usage retry (Escape first only for a
-# modal; the banner is not one), and recorded whether or not the pane took it, so
-# the episode never gets a second one.
-_native_fallback() {
-  local name="$1" wid="$2" t="$4" why="$5" typed
+# _native_release <role> <window-id> <pane-text> <now> <n> <why>: release n (1 or
+# 2) of the episode. A line typed into the native wait is queued, not sent, and
+# the wait goes on; the send-now chord ends the wait and sends the queued lines as
+# a new turn (section E). So: Escape only for a modal (the banner is not one),
+# "try again" typed like the usage retry, then, while the banner still shows, the
+# chord the queue hint names (NATIVE_SEND_NOW_KEYS when no hint is on screen).
+# The chord sends whatever is in the box, queued line or not (measured on 2.1.337),
+# so it is pressed only after our own line went in and the box, read again just
+# before it, is empty. A draft in the box gets no "try again" and no chord; the
+# record marks it (nt_draft) and GAVE UP names one that is still there.
+# Not covered: a person who types within about a second, between that read and the
+# chord, or between ti_submit's read of the box and its next Enter.
+# Recorded whether or not the pane took it, so an episode never gets more than two.
+_native_release() {
+  local name="$1" wid="$2" t="$4" n="$5" why="$6" typed ok=0 draft=0 after keys src sent boxnow boxrc
+  local -a ka
   if printf '%s' "$3" | _has_modal_dialog_text; then
     tmux send-keys -t "$wid" Escape 2>/dev/null || true
     sleep 0.4 200>&-
   fi
-  TI_REFUSED=""
-  if tmux_submit "$wid" "try again: the usage limit has cleared; resume your current unit where you left off" 2>/dev/null; then
-    typed="typed"
+  TI_REFUSED=""; TI_HELD_SUBMITTED=""
+  if TI_HELD_OK=1 tmux_submit "$wid" "try again: the usage limit has cleared; resume your current unit where you left off" 2>/dev/null; then
+    typed="try again typed"; ok=1
   else
-    typed="NOT typed: ${TI_REFUSED:-send failed}"
+    typed="try again NOT typed: ${TI_REFUSED:-send failed}"
+    # Refusals that mean text in the box that is not ours: typed before us, typed
+    # during our send (left alone), or added to a held prompt of ours.
+    case "${TI_REFUSED:-}" in
+      "the box holds typed text"*|*"left alone"|"a held prompt of ours was not seen submitted"*) draft=1 ;;
+    esac
+  fi
+  [ -n "${TI_HELD_SUBMITTED:-}" ] && typed="$typed (held prompt of ours submitted first)"
+  if [ "$ok" = 1 ]; then
+    after="$(tmux capture-pane -t "$wid" -p 2>/dev/null)"
+    boxnow="$(ti_input_line "$wid" 2>/dev/null)"; boxrc=$?
+    if [ "$boxrc" != 0 ]; then
+      sent="send-now not pressed: the input box could not be read after our line"
+    elif [ -n "$boxnow" ]; then
+      draft=1; sent="send-now not pressed: the box holds text again after our line and the send-now key would send it"
+    elif printf '%s' "$after" | _is_native_usage_text; then
+      keys="$(printf '%s' "$after" | _native_send_now_keys_text)"; src="from the queue hint"
+      [ -n "$keys" ] || { keys="$native_send_now_default"; src="no queue hint on screen, NATIVE_SEND_NOW_KEYS"; }
+      read -r -a ka <<<"$keys"
+      if [ "${#ka[@]}" -gt 0 ] && tmux send-keys -t "$wid" "${ka[@]}" 2>/dev/null; then sent="send-now $keys pressed ($src)"
+      else sent="send-now $keys NOT pressed ($src; send failed)"; fi
+    else
+      sent="send-now not pressed: the banner is gone after the line"
+    fi
+  elif [ "$draft" = 1 ]; then
+    sent="send-now not pressed: a draft is in the box and the send-now key would send it"
+  else
+    sent="send-now not pressed: our line was not typed"
   fi
   _native_read "$name"; [ "$nt_opened" -gt 0 ] || nt_opened=$t
-  nt_fallback=$t; _native_write "$name"
-  echo "$(iso "$t") [$name] usage-wait native FALLBACK: $why; one try again $typed; no further try again in this episode" >> "$audit_dir/$name.log"
+  if [ "$n" = 2 ]; then nt_rel2=$t; else nt_rel1=$t; fi
+  nt_draft=$draft
+  _native_write "$name"
+  echo "$(iso "$t") [$name] usage-wait native RELEASE $n/2: $why; $typed; $sent; read back after ${native_check_sec}s" >> "$audit_dir/$name.log"
+}
+
+# _native_spent <role> <window-id> <now> <why>: release 2 did not take. Logged,
+# and the orchestrator told once in its pane (not about itself); nothing more is
+# typed into the role in this episode.
+_native_spent() {
+  local name="$1" wid="$2" t="$3" why="$4" ask="Look at its pane" boxnow draftnow
+  _native_read "$name"
+  # A draft is named when the box holds text now; when the box cannot be read,
+  # what the last release found decides.
+  draftnow="$nt_draft"
+  if boxnow="$(ti_input_line "$wid" 2>/dev/null)"; then
+    if [ -n "$boxnow" ]; then draftnow=1; else draftnow=0; fi
+  fi
+  if [ "$draftnow" = 1 ]; then
+    why="$why; a draft is in its input box; the watchdog does not send it"
+    ask="Clear its input box by hand (the send-now key would send the draft), then end the wait"
+  fi
+  echo "$(iso "$t") [$name] usage-wait native GAVE UP: $why; nothing more is typed in this episode" >> "$audit_dir/$name.log"
+  if [ "$name" = "orchestrator" ]; then
+    echo "$(iso "$t") [$name] usage-wait native GAVE UP: no pane told (this role is the orchestrator)" >> "$audit_dir/$name.log"
+    return 0
+  fi
+  if tmux_submit "$TEAM_SESSION:orchestrator" "[watchdog] role '$name' is still in Claude Code's usage wait after two releases, while the account's limit reads clear ($why). $ask; send-now sends whatever is in its input box, so check the box first. bin/usage-wait-check.sh lists every role still waiting. Audit: $audit_dir/$name.log" 2>/dev/null; then
+    echo "$(iso "$t") [$name] usage-wait native GAVE UP: orchestrator told in its pane" >> "$audit_dir/$name.log"
+  else
+    echo "$(iso "$t") [$name] usage-wait native GAVE UP: the orchestrator was NOT told (${TI_REFUSED:-its pane refused the message})" >> "$audit_dir/$name.log"
+  fi
 }
 
 scan_once() {
@@ -770,7 +928,7 @@ scan_once() {
         fi
         if [ "$u_native" = 1 ] && [ "$prev" != "stalled-usage" ]; then
           if [ "$u_listed" = 1 ]; then
-            echo "$(iso "$nowts") [$name] USAGE-NATIVE: Claude Code's own usage wait is on screen; the role is on the usage-native list, so nothing is typed into it while the wait lasts" >> "$af"
+            echo "$(iso "$nowts") [$name] USAGE-NATIVE: Claude Code's own usage wait is on screen; the role is on the usage-native list, so nothing is typed into it while the account's limit stands, and it is released once the limit reads clear" >> "$af"
           else
             echo "$(iso "$nowts") [$name] USAGE-NATIVE on a role NOT on the usage-native list (its environment carries CLAUDE_CODE_RETRY_WATCHDOG); handled as the usage dialog, typed into as before" >> "$af"
           fi
@@ -791,18 +949,22 @@ scan_once() {
           case "${_wreset:-0}" in ''|*[!0-9]*) _wreset=0 ;; esac
           if [ "$_wreset" -gt "$nowts" ]; then _cadence="$usage_wall_probe_sec"; else rm -f "$_wallf" 2>/dev/null || true; fi
         fi
-        # Native usage wait: a listed role is typed into here only when the old
-        # dialog shows instead of the banner (the native wait is then not in
-        # effect); otherwise it is held, or gets the one fallback of its episode.
+        # Native usage wait: a listed role is typed into here as before only when
+        # the old dialog shows instead of the banner (the native wait is then not
+        # in effect); otherwise it is held, released (at most twice per episode),
+        # or given up on after release 2 did not take.
         _nact=""
         if [ "$u_listed" = 1 ]; then
-          if [ "$u_native" = 0 ] && printf '%s' "$visible" | _is_usage_stall_text; then _nact=old-dialog
-          else _native_decide "$name" "$nowts"; _nact="$nd_act"; fi
+          if [ "$u_native" = 1 ]; then
+            _native_decide "$name" "$nowts" banner "$(printf '%s' "$visible" | _native_retry_in_text)"; _nact="$nd_act"
+          else _nact=old-dialog; fi
         fi
         if [ "$_nact" = hold ]; then
           _native_hold_log "$name" "$nowts" "usage-wait native, not typed: its usage banner shows and $nd_why"
-        elif [ "$_nact" = fallback ]; then
-          _native_fallback "$name" "$wid" "$visible" "$nowts" "$nd_why"
+        elif [ "$_nact" = spent ]; then
+          _native_spent "$name" "$wid" "$nowts" "$nd_why"
+        elif [ "$_nact" = release ]; then
+          _native_release "$name" "$wid" "$visible" "$nowts" "$nd_n" "$nd_why"
           retries=$((retries + 1)); last_retry=$nowts
           echo "$nowts" > "$_unf"
         elif [ $((nowts - _unlast)) -ge "$_cadence" ]; then
@@ -1099,18 +1261,20 @@ scan_once() {
       # Native usage wait: a listed role back at its prompt with an episode open
       # may have had its turn stopped by the limit (a refused prompt put back in
       # the box, no dialog and no banner). Once the limit has been clear for
-      # NATIVE_USAGE_FALLBACK_SEC it gets the one fallback "try again"; until then
-      # nothing is typed. With no limit on record, or the fallback sent, there is
-      # nothing left to do. A busy pane reaches here only with
+      # NATIVE_USAGE_FALLBACK_SEC it is released; until then nothing is typed. With
+      # no limit on record there is nothing to act on, and a role idle off the
+      # banner after a release has left the wait. A busy pane reaches here only with
       # STUCK_WATCHDOG_DISABLED=1; its progress closes the episode as path B does.
       if [ "$u_listed" = 1 ] && _native_open "$name"; then
         if [ "$busy" = 1 ]; then
           [ "$alive" = 1 ] && _native_end "$name" "$nowts" "the pane progresses again"
-        elif [ "$nt_walled" -eq 0 ] || [ "$nt_fallback" -gt 0 ]; then
+        elif [ "$nt_walled" -eq 0 ]; then
           _native_end "$name" "$nowts" "idle at the prompt; nothing left to do"
+        elif [ "$nt_rel1" -gt 0 ]; then
+          _native_end "$name" "$nowts" "idle at the prompt, off the banner"
         else
-          _native_decide "$name" "$nowts"
-          if [ "$nd_act" = fallback ]; then _native_fallback "$name" "$wid" "$visible" "$nowts" "$nd_why"
+          _native_decide "$name" "$nowts" idle
+          if [ "$nd_act" = release ]; then _native_release "$name" "$wid" "$visible" "$nowts" "$nd_n" "$nd_why"
           else _native_hold_log "$name" "$nowts" "usage-wait native, not typed: idle at the prompt and $nd_why"; fi
         fi
       fi

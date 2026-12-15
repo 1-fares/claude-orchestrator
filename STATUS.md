@@ -55,6 +55,7 @@ optional per-run isolation when `TEAM_RUN_ID` is set), `start-orchestrator.sh`,
 `launch-team.sh`, `stop-team.sh` (graceful pass, pid-is-claude guard,
 port-scoped bus kill, orchestrator window preserved), `team-status.sh`,
 `team-watch.sh`, `team-broadcast.sh` (out-of-band via tmux send-keys),
+`usage-wait-check.sh` (roles still in a usage wait),
 `team-logs.sh` (per-role history from the durable bus log), `reset.sh`,
 `cleanup.sh`, `run.sh` (recovery-aware one-command entry).
 
@@ -85,7 +86,8 @@ poller if one dies.
   backoff, episode-scoped retry count so repeated same-error stalls reach
   give-up and escalate to the orchestrator instead of looping), usage-limit
   outages (indefinite auto-retry, plus one orchestrator wake nudge when a role
-  recovers so the team re-dispatches after an outage), detects wedged roles
+  recovers so the team re-dispatches after an outage), holds and releases a
+  role in Claude Code's own usage wait, detects wedged roles
   (busy but no token/pane liveness), and reports a role blocked on an
   interactive prompt to the orchestrator, then the operator.
 - `tmux-watchdog.sh`: detects tmux-server crash, snapshots panes, self-heals the

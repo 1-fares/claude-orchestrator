@@ -215,6 +215,7 @@ Detail for each entry: the README section named, a doc, or the script header.
   progress line per role (`bin/status-line.sh`, which roles write instead of bus
   `status:` lines). `bin/team-broadcast.sh`:
   inject to all roles from outside (honors `pause:`/`resume:`/`priority:`).
+  `bin/usage-wait-check.sh`: roles still in a usage wait, after an account switch.
   `bin/team-logs.sh`: per-role history from the bus.
 - `bin/dispatch.sh <role> <brief>`: the orchestrator's one dispatch path; clears and
   re-briefs a role at a unit boundary (`bin/lib/boundary.sh`, digest from
@@ -237,8 +238,9 @@ Detail for each entry: the README section named, a doc, or the script header.
 - Supervisor daemons, pure shell, started and stopped with the team (README
   "Daemon lifecycle"): `bin/api-watchdog.sh` (API-error and usage-limit stalls,
   wedged and prompt-blocked roles; state in `$TEAM_DIR/health/<role>.json`;
-  types nothing into a role on `config/usage-native.roles` while Claude Code's
-  own usage wait runs; README "API rate-limit resilience"),
+  types nothing into a role on `config/usage-native.roles` while the account's
+  limit stands, and releases a native usage wait that outlives the limit; README
+  "API rate-limit resilience"),
   `bin/compaction-watchdog.sh` (early
   compaction; README "Context cost control"), `bin/tmux-watchdog.sh` (crash
   detection, daemon restarts; README "Crash recovery"),

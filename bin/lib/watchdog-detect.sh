@@ -19,6 +19,8 @@
 #   _is_awaiting_input_text stdin pane text -> exit 0 iff a prompt awaits a human
 #   _is_usage_stall_text stdin pane text -> exit 0 iff the usage dialog is shown
 #   _is_native_usage_text stdin pane text -> exit 0 iff the native usage-wait banner is shown
+#   _native_retry_in_text stdin pane text -> seconds to the retry the native banner announces
+#   _native_send_now_keys_text stdin pane text -> tmux keys of the "send now" chord under a queued prompt
 #   _has_modal_dialog_text stdin pane text -> exit 0 iff a modal dialog is open
 #   _fingerprint_text stdin pane text -> stable hash of the non-volatile tail
 
@@ -153,6 +155,61 @@ _is_usage_stall_text() { local t; t="$(tail -15)"; grep -qiE "$USAGE_RE" <<<"$t"
 # _is_native_usage_text: stdin = pane text -> exit 0 iff Claude Code's own
 # usage-wait banner (NATIVE_USAGE_RE) is on screen.
 _is_native_usage_text() { local t; t="$(tail -25)"; grep -qE "$NATIVE_USAGE_RE" <<<"$t"; }
+
+# _native_retry_in_text: stdin = pane text -> prints the seconds to the retry
+# that the banner announces, or nothing when no banner is on screen or its time
+# cannot be read. 2.1.336 renders the wait as " · retrying in <time>", plus
+# " (<reset>)" when the refusal names a reset, or " · retrying…" at zero. From 5
+# minutes up <time> carries only its most significant unit ("5h" is 5h0m0s to
+# 5h59m59s, so the value printed here is a lower bound), below that "3m 0s" or
+# "59s". Units d, h, m, s.
+#   "✻ Weekly limit reached · retrying in 5h (10am) · attempt 9/15"   -> 18000
+#   "✻ 5-hour limit reached · retrying… · attempt 2/300"              -> 0
+_native_retry_in_text() {
+  local line rest tok secs=0 n=0
+  line="$(tail -25 | grep -E "$NATIVE_USAGE_RE" | tail -1)"
+  [ -n "$line" ] || return 0
+  case "$line" in *' · retrying… '*|*' · retrying…') echo 0; return 0 ;; esac
+  rest="${line#* · retrying in }"
+  [ "$rest" != "$line" ] || return 0
+  rest="${rest%% (*}"; rest="${rest%% ·*}"
+  for tok in $rest; do
+    [[ "$tok" =~ ^([0-9]+)([dhms])$ ]] || return 0
+    case "${BASH_REMATCH[2]}" in
+      d) secs=$((secs + 10#${BASH_REMATCH[1]} * 86400)) ;;
+      h) secs=$((secs + 10#${BASH_REMATCH[1]} * 3600)) ;;
+      m) secs=$((secs + 10#${BASH_REMATCH[1]} * 60)) ;;
+      s) secs=$((secs + 10#${BASH_REMATCH[1]})) ;;
+    esac
+    n=$((n + 1))
+  done
+  [ "$n" -gt 0 ] && echo "$secs"
+  return 0
+}
+
+# _native_send_now_keys_text: stdin = pane text -> prints the tmux key names of
+# the "send now" chord that Claude Code shows under a prompt it queued, or
+# nothing when no such line is on screen or one of its keys has no tmux name
+# here. A prompt typed while a turn is held (Claude Code's own usage wait holds
+# the turn) is queued, not sent:
+#   "  ⎿  Queued · ctrl+x ctrl+s to send now"                         -> "C-x C-s"
+# Measured on 2.1.336: typed lines stayed queued behind the banner for ten
+# minutes; the chord ended the wait and they ran as a new turn within 2 s.
+_native_send_now_keys_text() {
+  local line chord k out=""
+  line="$(tail -40 | grep -E 'Queued · .+ to send now' | tail -1)"
+  [ -n "$line" ] || return 0
+  chord="${line##*Queued · }"; chord="${chord%% to send now*}"
+  for k in $chord; do
+    case "$k" in
+      ctrl+[a-z]) out="$out C-${k#ctrl+}" ;;
+      alt+[a-z]|meta+[a-z]) out="$out M-${k#*+}" ;;
+      *) return 0 ;;
+    esac
+  done
+  [ -n "$out" ] && printf '%s\n' "${out# }"
+  return 0
+}
 
 # _has_modal_dialog_text: stdin = pane text -> exit 0 iff a modal dialog is
 # open (its footer is on screen). Recovery must send Escape to dismiss the

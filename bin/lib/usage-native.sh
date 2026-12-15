@@ -6,8 +6,8 @@
 # api-watchdog's USAGE_RETRY_SEC), set by the launch of that role (KEY=VALUE lines in its role-launch/<role>.env,
 # in $DEPLOY_DIR or config/, read by the role launcher); this file does not set it. With it, at a usage
 # limit the session shows a banner on its spinner row ("✻ Weekly limit reached · retrying in 3m 0s · attempt 1/300",
-# NATIVE_USAGE_RE in bin/lib/watchdog-detect.sh) and retries by itself. A key typed into the pane disturbs that wait,
-# so api-watchdog types nothing into a listed role while the banner shows or the account's limit stands (section E).
+# NATIVE_USAGE_RE in bin/lib/watchdog-detect.sh) and retries by itself. api-watchdog types nothing into a listed role
+# while the account's limit stands, and releases a wait that outlives the limit (section E).
 # Listing a role whose environment lacks the variable changes nothing that matters: the session opens the old usage
 # dialog instead of the banner, and the dialog is handled as before.
 #
