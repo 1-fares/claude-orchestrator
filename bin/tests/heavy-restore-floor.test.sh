@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # heavy-restore-floor.test.sh: bin/gates/heavy-work-gate.sh refuses a database restore (--restore, or a label naming
-# one) while / has HWG_RESTORE_MIN_FREE_GB (default 15) or less free; other heavy work is not affected by the floor.
+# a restore tool) while / has HWG_RESTORE_MIN_FREE_GB (default 15) or less free; other heavy work is not affected by the floor.
 # Free space comes from the HWG_ROOT_AVAIL_KB seam (honoured only with DTW_TEST_SEAMS=1); the RAM and disk/tmp bands
 # are set to never trip and both markers name missing files. Nothing is written.
 set -uo pipefail
@@ -30,13 +30,13 @@ gate $((3*GB)) -- --restore; refused "3G free: refused" 'and / has 3G free'
 gate $((40*GB)) -- --restore; runs "40G free: runs"
 
 echo "2. a restore named by the label"
-for l in "pg_restore of the test dump" "CI database RESTORE" "pgrestore nightly" "restore"; do
+for l in "pg_restore of the test dump" "PG_RESTORE -j4" "pgrestore nightly" "/usr/bin/mongorestore --drop" "myloader -d dump" mysqlimport "mariadb-import x.txt" impdp; do
   gate $((10*GB)) -- --label "$l"; refused "'$l' at 10G: refused" 'a restore needs more than 15G'
 done
 gate $((16*GB)) -- --label "pg_restore of the test dump"; runs "a restore label at 16G: runs"
 
 echo "3. other heavy work is not affected"
-for l in "jest full suite" "jest restoreMocks run" "prestored fixtures"; do
+for l in "jest full suite" "jest restoreMocks run" "prestored fixtures" "dotnet restore" "git restore ." "npm ci (restore cache)" "jest src/restore.test.ts" restore; do
   gate $((1*GB)) -- --label "$l"; runs "'$l' at 1G: not refused by the floor"
 done
 gate $((1*GB)) --; runs "no label at 1G: not refused by the floor"
