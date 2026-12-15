@@ -117,7 +117,9 @@ dashboard, was built in May 2026 and removed on 2026-10-19: unmaintained,
 unread, about 4 MB of sprite art, and a public HTTP surface to keep closed.
 
 **Operator paging.** `bin/lib/notify.sh` and `bin/notify-operator.sh`: three
-classes (`page`, `action`, `info`), maintenance mute, one log line per decision
+classes (`page`, `action`, `info`), maintenance mute, one log line per decision,
+a failed push reported to its caller, and the team-crash and wedged-orchestrator
+pages made again until delivered
 ([docs/OPERATOR-PAGING.md](./docs/OPERATOR-PAGING.md)).
 
 **Bus for roles and daemons.** `bin/bus-inbox.py` (one listener and a blocking

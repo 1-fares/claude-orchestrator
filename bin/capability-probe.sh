@@ -61,6 +61,7 @@ rm -f "$td/health/.probe-err"
 [ -z "$only" ] && printf '{"ts":"%s","pass":%s,"fail":%s,"failed":"%s","probes":[%s]}\n' "$(ts)" "$pass" "$fail" "${failed# }" "${results%,}" > "$json"
 echo "capability-probe: pass=$pass fail=$fail${failed:+ failed:$failed}"
 printf '%s SUMMARY pass=%s fail=%s%s\n' "$(ts)" "$pass" "$fail" "${failed:+ failed:$failed}" >> "$log"
+notify_report_failed() { printf '%s %s\n' "$(ts)" "$1" >> "$log"; }   # notify.sh calls this for a push that was due and failed
 if [ "$fail" -gt 0 ] && [ "$notify" = 1 ] && declare -F notify_operator >/dev/null 2>&1; then
   notify_operator action "capability probe failed:${failed}" "$fail of $((pass+fail)) capability probes failed on $(hostname) at $(ts). The team may be unable to do part of its work; a permission or a dependency changed. Details: $log"
 fi

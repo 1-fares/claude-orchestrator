@@ -78,6 +78,7 @@ log() { printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" >> "$LOG" 2>/dev/
 . "$repo/bin/lib/notify.sh"
 NOTIFY_SOURCE=host-ram-watchdog
 notify() { notify_legacy "$@"; }
+notify_report_failed() { log "$1"; }   # notify.sh calls this for a push that was due and failed
 
 # band_for <ram_used> <swap_used> <cur_band> -> FREEZE | WARN | "" (CLEAR). Delegates
 # the raw verdict to host_ram_band (lib, RAM-primary + swap-amplifier), then layers

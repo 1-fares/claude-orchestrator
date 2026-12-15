@@ -177,7 +177,10 @@ if [ -n "${FAKE_CURL_HOOK:-}" ]; then
   echo $! > "$FAKE_CURL_HOOK_PID"
 fi
 sleep "${FAKE_CURL_SLEEP:-0}"
-code="${FAKE_CURL_HTTP:-200}"; printf '%s' "$code"
+code="${FAKE_CURL_HTTP:-200}"
+# FAKE_CURL_FAIL_MATCH: answer 500 only to a push whose arguments hold this text (one of several pushes fails).
+if [ -n "${FAKE_CURL_FAIL_MATCH:-}" ]; then case "$*" in *"$FAKE_CURL_FAIL_MATCH"*) code=500 ;; esac; fi
+printf '%s' "$code"
 [ "$f" = 1 ] && [ "$code" -ge 400 ] && exit 22
 exit 0
 SH
@@ -222,10 +225,102 @@ grep -q 'DIGEST-TRIMMED 2 oldest info line(s) dropped' "$TD/log" && ok "trim log
 NOTIFY_DIGEST_MAX_LINES=10 NOTIFY_NOW=$(at "2026-09-07 10:01") notify_operator info "event 12" "n12"
 [ "$(wc -l < "$TD/st/digest")" = 10 ] && [ "$(grep -c DIGEST-TRIMMED "$TD/log")" = 1 ] && ok "at the cap: appended, no second trim" || bad "second trim or wrong length"
 
-# 16. notify_mute_epoch: the one parse behind notify_muted and --mute.
+# 16. notify_mute_epoch: the parse behind --mute (the file is read back by the rule of section 18).
 v="$(notify_mute_epoch 1790000000)" && [ "$v" = 1790000000 ] && ok "mute: epoch accepted as is" || bad "mute epoch: '$v'"
 v="$(notify_mute_epoch '2026-09-07 08:30 UTC')" && [ "$v" = "$(date -u -d '2026-09-07 08:30' +%s)" ] && ok "mute: date string resolved" || bad "mute date string: '$v'"
 notify_mute_epoch 'next tuesdai' >/dev/null && bad "mute: a typo parsed" || ok "mute: a typo does not parse"
 notify_mute_epoch '' >/dev/null && bad "mute: empty parsed" || ok "mute: empty does not parse"
+
+# 17. a push that was due and failed is reported to the caller. notify_flush and notify_digest return
+#     1 (they returned 0 whatever happened, so a lost flush looked delivered), and a sourcing caller
+#     that defines notify_report_failed gets one line per failed push. With NTFY_URL unset nothing was
+#     due (log only by configuration): no report. Pushes go to the stand-in curl of section 13.
+reported=""; notify_report_failed() { reported+="$1"$'\n'; }
+reset; unset NOTIFY_SINK; export PATH="$TD/bin:$OLDPATH" NTFY_URL="http://127.0.0.1:9/notify-test"
+FAKE_CURL_HTTP=500 NOTIFY_NOW=$(at "2026-09-07 10:00") notify_operator page "relay down" "no answer"
+[[ "$reported" == *"NOTIFY NOT DELIVERED: the push to the phone failed (page: relay down)"* ]] && ok "failed page: notify_report_failed called" || bad "failed page not reported: '$reported'"
+reported=""; FAKE_CURL_HTTP=500 NOTIFY_NOW=$(at "2026-09-07 10:00") notify_operator action "key expired" "renew it"
+[[ "$reported" == *"(action: key expired)"* ]] && ok "failed action: notify_report_failed called" || bad "failed action not reported: '$reported'"
+reported=""; FAKE_CURL_HTTP=200 NOTIFY_NOW=$(at "2026-09-07 10:01") notify_operator page "relay down" "no answer"
+[ -z "$reported" ] && grep -q 'SENT page 5 relay down' "$TD/log" && ok "delivered page: no report (control)" || bad "delivered page reported: '$reported'"
+NOTIFY_NOW=$(at "2026-09-05 22:10") notify_operator action "queued one" "out of hours"
+reported=""; FAKE_CURL_HTTP=500 NOTIFY_NOW=$(at "2026-09-07 07:00") notify_flush; rc=$?
+[ "$rc" = 1 ] && [ -s "$TD/st/queue" ] && [[ "$reported" == *"(flush of 1 queued actions, kept in the queue)"* ]] \
+  && ok "failed flush: returns 1, the line stays queued, reported" || bad "failed flush rc=$rc reported='$reported' queue=$(cat "$TD/st/queue" 2>/dev/null)"
+NOTIFY_NOW=$(at "2026-09-07 10:00") notify_operator info "lane restored" "x"
+reported=""; FAKE_CURL_HTTP=500 NOTIFY_NOW=$(at "2026-09-07 08:00") notify_digest; rc=$?
+[ "$rc" = 1 ] && [ -s "$TD/st/digest" ] && [[ "$reported" == *"(daily digest of 1 items, kept)"* ]] \
+  && ok "failed digest: returns 1, the digest is kept, reported" || bad "failed digest rc=$rc reported='$reported'"
+FAKE_CURL_HTTP=200 NOTIFY_NOW=$(at "2026-09-07 08:01") notify_digest; rc=$?
+[ "$rc" = 0 ] && [ ! -s "$TD/st/queue" ] && [ ! -s "$TD/st/digest" ] && ok "flush and digest delivered: returns 0 (control)" || bad "delivered digest rc=$rc"
+NOTIFY_NOW=$(at "2026-09-07 08:02") notify_digest; rc=$?
+[ "$rc" = 0 ] && ok "empty digest and queue: returns 0" || bad "empty digest rc=$rc"
+NOTIFY_NOW=$(at "2026-09-05 22:10") notify_operator action "queued two" "out of hours"
+NOTIFY_NOW=$(at "2026-09-07 10:00") notify_operator info "lane restored" "y"
+FAKE_CURL_FAIL_MATCH="queued out of hours" NOTIFY_NOW=$(at "2026-09-07 08:03") notify_digest; rc=$?
+[ "$rc" = 1 ] && [ -s "$TD/st/queue" ] && grep -q 'DIGEST-SENT 1 items' "$TD/log" \
+  && ok "the flush before the digest failed, the digest went out: notify_digest still returns 1" || bad "flush failure hidden by notify_digest rc=$rc: $(tail -3 "$TD/log")"
+reported=""; unset NTFY_URL
+NOTIFY_NOW=$(at "2026-09-07 10:00") notify_operator page "log only" "no topic"
+[ -z "$reported" ] && grep -q 'LOG-ONLY page log only' "$TD/log" && ok "no NTFY_URL: LOG-ONLY, nothing reported (log only by configuration)" || bad "log-only reported: '$reported'"
+NOTIFY_NOW=$(at "2026-09-07 10:00") notify_digest; rc=$?
+[ "$rc" = 0 ] && [ -s "$TD/st/queue" ] && [ -z "$reported" ] && ok "no NTFY_URL: no push was due, notify_digest returns 0 and the queue is kept" || bad "log-only digest rc=$rc reported='$reported'"
+unset -f notify_report_failed
+export PATH="$OLDPATH" NOTIFY_SINK="$TD/sink"
+
+# 18. the mute file is read back by one rule: an epoch or a time with a full calendar date. A relative
+#     value would be resolved again at every read and never end, so it is no mute.
+v="$(notify_mute_stored_epoch 1790000000)" && [ "$v" = 1790000000 ] && ok "stored mute: epoch" || bad "stored mute epoch: '$v'"
+v="$(notify_mute_stored_epoch '2026-09-07 08:30 UTC')" && [ "$v" = "$(date -u -d '2026-09-07 08:30' +%s)" ] && ok "stored mute: dated time" || bad "stored mute dated: '$v'"
+v="$(notify_mute_stored_epoch 'Mon Sep 7 08:30:00 UTC 2026')" && [ "$v" = "$(date -u -d '2026-09-07 08:30' +%s)" ] && ok "stored mute: date(1) output" || bad "stored mute date output: '$v'"
+for r in '+2 hours' 'tomorrow' '23:59' 'next tuesdai' ''; do
+  notify_mute_stored_epoch "$r" >/dev/null && bad "stored mute: '$r' read as a mute" || ok "stored mute: '$r' is no mute"
+done
+reset; mkdir -p "$TD/health"
+echo '+2 hours' > "$TD/health/maintenance-until"
+notify_muted && bad "'+2 hours' in the file read as muted" || ok "'+2 hours' in the file: not muted"
+date -u -d "@$(( $(date +%s) + 3600 ))" '+%Y-%m-%d %H:%M UTC' > "$TD/health/maintenance-until"
+notify_muted && ok "a dated time an hour ahead: muted (control)" || bad "dated mute not read: $(cat "$TD/health/maintenance-until")"
+reset
+
+# 19. a page made once per episode: notify_page_episode records a failed push, notify_page_retry makes
+#     the page again at the backoff steps until one is delivered, notify_page_end forgets it.
+reset; unset NOTIFY_SINK; export PATH="$TD/bin:$OLDPATH" NTFY_URL="http://127.0.0.1:9/notify-test"
+F="$TD/episode.page-retry"; T0=$(at "2026-09-07 10:00")
+tries() { grep -cE ' (SENT|LOG-ONLY) page ' "$TD/log" 2>/dev/null || true; }
+ep() { NOTIFY_NOW=$((T0 + $1)) FAKE_CURL_HTTP="$2" "$3" "$F" "session died" "roles lost"; }
+ep 0 500 notify_page_episode
+[ "$(tries)" = 1 ] && [ "$(cat "$F" 2>/dev/null)" = "$((T0 + 60)) 1" ] && grep -q 'PAGE-RETRY page session died :: attempt 1 not delivered, next attempt in 60s' "$TD/log" \
+  && ok "failed page: the next attempt is recorded 60 s ahead and logged" || bad "failed page: tries $(tries) file '$(cat "$F" 2>/dev/null)'"
+ep 59 500 notify_page_retry; [ "$(tries)" = 1 ] && ok "inside the step: no attempt" || bad "inside the step: tries $(tries)"
+ep 60 500 notify_page_retry; [ "$(tries)" = 2 ] && [ "$(cat "$F")" = "$((T0 + 360)) 2" ] && ok "attempt 2 at the step; the next one is 300 s ahead" || bad "attempt 2: tries $(tries) file '$(cat "$F")'"
+for t in $(seq 75 15 3600); do ep "$t" 500 notify_page_retry; done
+[ "$(tries)" = 13 ] && ok "an hour of failures checked every 15 s: 13 attempts, the last step repeats" || bad "an hour of failures: $(tries) attempts"
+ep 3960 200 notify_page_retry
+[ "$(tries)" = 14 ] && grep -q 'SENT page 5 session died' "$TD/log" && [ ! -e "$F" ] && ok "a delivered push ends the retry" || bad "delivered: tries $(tries) file '$(cat "$F" 2>/dev/null)'"
+ep 9000 500 notify_page_retry; [ "$(tries)" = 14 ] && ok "after delivery: no further attempt" || bad "after delivery: tries $(tries)"
+ep 9000 500 notify_page_episode; ep 9060 500 notify_page_retry; ep 9100 500 notify_page_end
+[ ! -e "$F" ] && ok "the episode is over: the retry file is gone" || bad "notify_page_end left '$(cat "$F")'"
+n=$(tries); ep 99999 500 notify_page_retry; [ "$(tries)" = "$n" ] && ok "after the episode: no further attempt" || bad "attempt after the episode"
+ep 100000 500 notify_page_episode; [ "$(cat "$F")" = "$((T0 + 100060)) 1" ] && ok "a new episode starts again at the first step" || bad "new episode: '$(cat "$F")'"
+NOTIFY_RETRY_STEPS=0 ep 100100 500 notify_page_episode; [ "$(cat "$F")" = "$((T0 + 100160)) 1" ] && ok "a zero step is raised to 60 s" || bad "zero step: '$(cat "$F")'"
+NOTIFY_RETRY_STEPS="99999999999999999999 x" ep 100100 500 notify_page_episode; [ "$(cat "$F")" = "$((T0 + 100400)) 1" ] && ok "a step that is no usable number reads as 300 s" || bad "junk step: '$(cat "$F")'"
+NOTIFY_RETRY_STEPS=999999 ep 100100 500 notify_page_episode; [ "$(cat "$F")" = "$((T0 + 100100 + 86400)) 1" ] && ok "a step above a day is cut to a day" || bad "long step: '$(cat "$F")'"
+for junk in '' 'x y' '99999999999999999999 1' "$((T0 + 900000)) 2"; do
+  printf '%s\n' "$junk" > "$F"; n=$(tries); ep 100200 500 notify_page_retry
+  [ "$(tries)" = $((n + 1)) ] && ok "a damaged retry file ('$junk') reads as due" || bad "damaged retry file '$junk': no attempt"
+done
+n=$(grep -c PAGE-RETRY "$TD/log"); rm -f "$F"; unset NTFY_URL; ep 100300 500 notify_page_episode
+[ ! -e "$F" ] && [ "$(grep -c PAGE-RETRY "$TD/log")" = "$n" ] && ok "no NTFY_URL: nothing is retried" || bad "log-only page scheduled a retry"
+rm -f "$F"; export PATH="$OLDPATH" NOTIFY_SINK="$TD/sink"
+
+# 20. every script that sources the library and raises a page or an action keeps a lost push in its own
+#     log, that is, defines notify_report_failed. The CLI reports through its exit code.
+for f in "$repo"/bin/*.sh; do
+  [ "${f##*/}" != notify-operator.sh ] || continue
+  grep -qE '^ *\. .*bin/lib/notify\.sh' "$f" || continue
+  grep -qE 'notify_operator (page|action)|notify_page_episode|notify_legacy "\$@"' "$f" || continue
+  grep -q '^notify_report_failed()' "$f" && ok "${f##*/} logs a failed push" || bad "${f##*/} does not define notify_report_failed"
+done
 
 [ "$fail" = 0 ] && echo "notify.test: PASS" || { echo "notify.test: FAIL"; exit 1; }

@@ -255,6 +255,7 @@ strip_ansi() { sed -E $'s/\x1b\\[[0-9;]*[A-Za-z]//g'; }
 . "$repo/bin/lib/notify.sh"
 NOTIFY_SOURCE=compaction-watchdog
 notify() { notify_legacy "$@"; }
+notify_report_failed() { log "$1"; }   # notify.sh calls this for a push that was due and failed
 
 # Resolve the team session name. Honor COMPACT_SESSION if set, else take the first
 # orch-* session on the socket.
