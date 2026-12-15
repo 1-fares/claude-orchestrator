@@ -48,6 +48,7 @@ Settings example (project `.claude/settings.json`):
     {"matcher": "Agent", "hooks": [{"type": "command", "command": "$CLAUDE_PROJECT_DIR/bin/hooks/fable-call-log.sh"}]},
     {"matcher": "Bash", "hooks": [{"type": "command", "command": "$CLAUDE_PROJECT_DIR/bin/hooks/gate-rm-glob-var.sh"},
                                   {"type": "command", "command": "$HOME/<engine>/bin/hooks/tool-cap-swap.sh", "timeout": 10},
+                                  {"type": "command", "command": "$HOME/<engine>/bin/hooks/tool-cap-explain.sh pre", "timeout": 10},
                                   {"type": "command", "command": "$HOME/<engine>/bin/hooks/gate-bus-send.sh", "timeout": 10},
                                   {"type": "command", "command": "$HOME/<engine>/bin/hooks/gate-team-kill.sh", "timeout": 15}]},
     {"matcher": "Bash", "hooks": [{"type": "command", "command": "$CLAUDE_PROJECT_DIR/bin/hooks/gate-heavy-run.sh"}]},
@@ -56,11 +57,20 @@ Settings example (project `.claude/settings.json`):
   ],
   "PostToolUse": [
     {"matcher": "Agent", "hooks": [{"type": "command", "command": "$CLAUDE_PROJECT_DIR/bin/hooks/fable-call-log.sh"}]},
+    {"matcher": "Bash", "hooks": [{"type": "command", "command": "$HOME/<engine>/bin/hooks/tool-cap-explain.sh post", "timeout": 10}]},
     {"matcher": "mcp__<connector>__(teams_chat_send|teams_chat_reply|teams_channel_send|teams_channel_reply)", "hooks": [{"type": "command", "command": "$HOME/<engine>/bin/hooks/record-outbound-send.sh"}]}
+  ],
+  "PostToolUseFailure": [
+    {"matcher": "Bash", "hooks": [{"type": "command", "command": "$HOME/<engine>/bin/hooks/tool-cap-explain.sh post", "timeout": 10}]}
   ],
   "Stop": [{"hooks": [{"type": "command", "command": "$HOME/<engine>/bin/hooks/stop-bus-reader.sh", "timeout": 10}]}]
 }}
 ```
+
+`tool-cap-explain.sh` refuses nothing: it adds one line to a Bash result when the kernel
+stopped a process at the role's memory cap while the command ran. It needs all three entries:
+`pre` records the cap's counters, and a failed command fires PostToolUseFailure, not
+PostToolUse.
 
 `stop-bus-reader.sh` (Stop) keeps a role from ending its turn with its bus reader unarmed;
 see `docs/BUS-INBOX.md`. The connector tool names are those of the ms365 connector the

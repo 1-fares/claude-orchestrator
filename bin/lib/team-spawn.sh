@@ -28,6 +28,15 @@ if ! declare -F role_launch_prepare >/dev/null 2>&1; then
   # shellcheck source=bin/lib/role-launch.sh
   . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/role-launch.sh"
 fi
+# daemon-scope.sh: _daemon_outside_cap and _daemon_scope_ok, so a daemon started from a role's command leaves that
+# role's memory cap. The callers run set -e: a missing lib must reach the fallback, which starts each daemon once, the
+# old way.
+# shellcheck source=bin/lib/daemon-scope.sh
+_ds_lib="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/daemon-scope.sh"
+. "$_ds_lib" 2>/dev/null || true
+declare -F _daemon_scope_ok >/dev/null || {
+  echo "team-spawn.sh: $_ds_lib: daemon-scope.sh not loaded: daemons start the old way" >&2 2>/dev/null || true
+  _daemon_outside_cap() { DAEMON_PRE=(); }; _daemon_scope_ok() { return 0; }; }
 
 # Resolve a goal argument to an absolute path the spawned session can read: try
 # it as given (cwd-relative or absolute), then under $repo. Echoes the abs path,
@@ -308,7 +317,11 @@ start_api_watchdog() {
   # lock on fd 9 (exec 9>...lock); a long-lived daemon that inherited it would
   # keep the open file description alive and the flock would never release,
   # deadlocking every later add/retire. The watchdog must not inherit that fd.
-  nohup "$repo/bin/api-watchdog.sh" >>"$TEAM_DIR/api-watchdog.log" 2>&1 9>&- &
+  _daemon_outside_cap api-watchdog
+  for _try in 1 2; do
+    nohup ${DAEMON_PRE[@]+"${DAEMON_PRE[@]}"} "$repo/bin/api-watchdog.sh" >>"$TEAM_DIR/api-watchdog.log" 2>&1 9>&- &
+    _daemon_scope_ok api-watchdog "$!" && break
+  done
   echo "api-watchdog started (pid $!, log: $TEAM_DIR/api-watchdog.log)"
 }
 
@@ -373,9 +386,13 @@ start_compaction_watchdog() {
   _reap_prior_daemon compaction-watchdog
   # 9>&- for the same flock reason as start_api_watchdog. Pass the team's socket,
   # session and log so it targets this team's orchestrator and logs under TEAM_DIR.
-  COMPACT_SOCKET="$TEAM_TMUX" COMPACT_SESSION="$TEAM_SESSION" \
-    COMPACT_LOG="$TEAM_DIR/compaction-watchdog.log" \
-    nohup "$repo/bin/compaction-watchdog.sh" >/dev/null 2>&1 9>&- &
+  _daemon_outside_cap compaction-watchdog
+  for _try in 1 2; do
+    COMPACT_SOCKET="$TEAM_TMUX" COMPACT_SESSION="$TEAM_SESSION" \
+      COMPACT_LOG="$TEAM_DIR/compaction-watchdog.log" \
+      nohup ${DAEMON_PRE[@]+"${DAEMON_PRE[@]}"} "$repo/bin/compaction-watchdog.sh" >/dev/null 2>&1 9>&- &
+    _daemon_scope_ok compaction-watchdog "$!" && break
+  done
   echo "compaction-watchdog started (pid $!, log: $TEAM_DIR/compaction-watchdog.log)"
 }
 
@@ -397,7 +414,11 @@ start_tmux_watchdog() {
       return 0
     fi
   fi
-  nohup "$repo/bin/tmux-watchdog.sh" >>"$TEAM_DIR/tmux-watchdog.log" 2>&1 9>&- &
+  _daemon_outside_cap tmux-watchdog
+  for _try in 1 2; do
+    nohup ${DAEMON_PRE[@]+"${DAEMON_PRE[@]}"} "$repo/bin/tmux-watchdog.sh" >>"$TEAM_DIR/tmux-watchdog.log" 2>&1 9>&- &
+    _daemon_scope_ok tmux-watchdog "$!" && break
+  done
   echo "$!" > "$pidf"
   echo "tmux-watchdog started (pid $!, log: $TEAM_DIR/tmux-watchdog.log)"
 }
@@ -421,7 +442,11 @@ start_host_ram_watchdog() {
       return 0
     fi
   fi
-  nohup "$repo/bin/host-ram-watchdog.sh" >>"$TEAM_DIR/host-ram-watchdog.log" 2>&1 9>&- &
+  _daemon_outside_cap host-ram-watchdog
+  for _try in 1 2; do
+    nohup ${DAEMON_PRE[@]+"${DAEMON_PRE[@]}"} "$repo/bin/host-ram-watchdog.sh" >>"$TEAM_DIR/host-ram-watchdog.log" 2>&1 9>&- &
+    _daemon_scope_ok host-ram-watchdog "$!" && break
+  done
   echo "$!" > "$pidf"
   echo "host-ram-watchdog started (pid $!, log: $TEAM_DIR/host-ram-watchdog.log)"
 }
@@ -444,7 +469,11 @@ start_disk_tmp_watchdog() {
       return 0
     fi
   fi
-  nohup "$repo/bin/disk-tmp-watchdog.sh" >>"$TEAM_DIR/disk-tmp-watchdog.log" 2>&1 9>&- &
+  _daemon_outside_cap disk-tmp-watchdog
+  for _try in 1 2; do
+    nohup ${DAEMON_PRE[@]+"${DAEMON_PRE[@]}"} "$repo/bin/disk-tmp-watchdog.sh" >>"$TEAM_DIR/disk-tmp-watchdog.log" 2>&1 9>&- &
+    _daemon_scope_ok disk-tmp-watchdog "$!" && break
+  done
   echo "$!" > "$pidf"
   echo "disk-tmp-watchdog started (pid $!, log: $TEAM_DIR/disk-tmp-watchdog.log)"
 }
@@ -469,7 +498,11 @@ start_observer() {
       return 0
     fi
   fi
-  nohup "$repo/bin/observer.sh" >>"$TEAM_DIR/observer.log" 2>&1 9>&- &
+  _daemon_outside_cap observer
+  for _try in 1 2; do
+    nohup ${DAEMON_PRE[@]+"${DAEMON_PRE[@]}"} "$repo/bin/observer.sh" >>"$TEAM_DIR/observer.log" 2>&1 9>&- &
+    _daemon_scope_ok observer "$!" && break
+  done
   echo "$!" > "$pidf"
   echo "observer started (pid $!, log: $TEAM_DIR/observer.log)"
 }
@@ -498,8 +531,12 @@ start_permission_mode_watchdog() {
       return 0
     fi
   fi
-  PMW_SOCKET="$TEAM_TMUX" PMW_SESSION="$TEAM_SESSION" \
-    nohup "$repo/bin/permission-mode-watchdog.sh" >>"$TEAM_DIR/permission-mode-watchdog.log" 2>&1 9>&- &
+  _daemon_outside_cap permission-mode-watchdog
+  for _try in 1 2; do
+    PMW_SOCKET="$TEAM_TMUX" PMW_SESSION="$TEAM_SESSION" \
+      nohup ${DAEMON_PRE[@]+"${DAEMON_PRE[@]}"} "$repo/bin/permission-mode-watchdog.sh" >>"$TEAM_DIR/permission-mode-watchdog.log" 2>&1 9>&- &
+    _daemon_scope_ok permission-mode-watchdog "$!" && break
+  done
   echo "$!" > "$pidf"
   echo "permission-mode-watchdog started (pid $!, log: $TEAM_DIR/permission-mode-watchdog.log)"
 }
@@ -545,7 +582,11 @@ start_chrome_supervisor() {
       return 0
     fi
   fi
-  nohup "$repo/bin/chrome-supervisor.sh" >>"$TEAM_DIR/chrome-supervisor.log" 2>&1 9>&- &
+  _daemon_outside_cap chrome-supervisor
+  for _try in 1 2; do
+    nohup ${DAEMON_PRE[@]+"${DAEMON_PRE[@]}"} "$repo/bin/chrome-supervisor.sh" >>"$TEAM_DIR/chrome-supervisor.log" 2>&1 9>&- &
+    _daemon_scope_ok chrome-supervisor "$!" && break
+  done
   echo "$!" > "$pidf"
   echo "chrome-supervisor started (pid $!, log: $TEAM_DIR/chrome-supervisor.log)"
 }
@@ -587,7 +628,11 @@ start_intake_poller() {
   else
     pgrep -f "$poller" >/dev/null 2>&1 && { echo "intake-poller already running"; return 0; }
   fi
-  nohup python3 "$poller" --peer orchestrator >>"$TEAM_DIR/intake-poller.log" 2>&1 9>&- &
+  _daemon_outside_cap intake-poller
+  for _try in 1 2; do
+    nohup ${DAEMON_PRE[@]+"${DAEMON_PRE[@]}"} python3 "$poller" --peer orchestrator >>"$TEAM_DIR/intake-poller.log" 2>&1 9>&- &
+    _daemon_scope_ok intake-poller "$!" && break
+  done
   echo "$!" > "$pidf"
   echo "intake-poller started (pid $!, poller: $poller, log: $TEAM_DIR/intake-poller.log)"
 }

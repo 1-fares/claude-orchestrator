@@ -550,12 +550,20 @@ prompt. That is safe only in a trusted local environment.
   [`config/memory-cap.conf`](./config/memory-cap.conf), or the deployment's copy.
   The pid does not change, so teardown still signals the pane pid. Without a
   reachable user manager the role starts uncapped and
-  `$TEAM_DIR/health/memory-cap/<role>.status` says why. systemd-run rewrites
+  `$TEAM_DIR/health/memory-cap/<role>.status` says why. A team daemon started
+  from a role's command (`add-role.sh` run by the orchestrator) gets a user scope
+  of its own (`team-daemon-<name>-...`,
+  [`bin/lib/daemon-scope.sh`](./bin/lib/daemon-scope.sh)), so neither a kill at
+  that role's cap nor the end of the role takes it down; if the user manager
+  refuses, the daemon starts inside the cap and
+  `$TEAM_DIR/health/memory-cap/daemons.log` says so. systemd-run rewrites
   `$$` and `${NAME}` in the command it runs (measured on systemd 259), and that
   command carries the start prompt and the role file, so the launcher passes
   `--expand-environment=no`. Claude Code sets `memory.max` only; the PreToolUse
   hook `bin/hooks/tool-cap-swap.sh` restores the swap bound if the cgroup is made
-  anew (wire it at user level, matcher `Bash`).
+  anew, and `bin/hooks/tool-cap-explain.sh` adds one line to the result of a
+  command during which the kernel stopped a process at the cap (wire both at user
+  level, matcher `Bash`; [`docs/STANDING-RULES.md`](./docs/STANDING-RULES.md)).
 - **Privacy scan.** This repository is public: `git diff --cached | bash
   bin/privacy-scan.sh` before a commit, and the `bin/hooks/pre-push` hook scans
   the content and the author and committer identity of every outgoing commit,
@@ -1117,7 +1125,7 @@ claude-orchestrator/
 ├── bin/
 │   ├── run.sh                # the one-command entry point
 │   ├── team-env.sh           # per-clone bus port + tmux session (sourced)
-│   ├── lib/                  # sourced helpers: team-spawn.sh, role-launch.sh, roster.sh,
+│   ├── lib/                  # sourced helpers: team-spawn.sh, daemon-scope.sh, role-launch.sh, roster.sh,
 │   │                         # notify.sh, self-reload.sh, compaction-detect.sh, status-hook.sh,
 │   │                         # hook-py.sh (hook python, fail closed), failopen-skips.sh
 │   ├── gates/                # non-code gate library
