@@ -192,6 +192,9 @@ out="$(run --apply --max-archive-pct 0)"
 grep -q "^$PJ	$IN	$day	interrupted" "$A/.tmp-scratch-mover.failed" && ok "it is recorded in the failed list" || no "recover record" "$(cat "$A/.tmp-scratch-mover.failed")"
 
 echo "== 2. dry run, then apply"
+# The put-back above set the ctime of the recovered session. Settle, so that below it is skipped for the failed
+# list and not for its age.
+settle
 out="$(run)"; rc=$?
 [ "$rc" = 0 ] && [ -d "$R/$PJ/dead-1" ] && [ ! -e "$A/$day/$PJ/dead-1" ] && grep -q "WOULD MOVE '$PJ/dead-1'" <<<"$out" \
   && ok "dry run: says WOULD MOVE dead-1 and moves nothing" || no "dry run" "rc=$rc $out"
