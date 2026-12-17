@@ -5,7 +5,8 @@ The rule: a command that names a kill is refused unless its text shows that it c
 expanded or predicted. `kill` passes with literal pids outside the team's process tree, and `tmux kill-*` passes with
 -L or -S naming another socket. pkill, killall, fuser -k, a process group, a variable, and a kill inside text that a
 shell runs later (bash -c, eval, trap, ssh, a substitution, a heredoc or pipe into a shell) are refused, as is a
-variable in such text. Limits: docs/ENFORCEMENT.md, "The team kill guard".
+variable in such text. A program named by a variable is judged as a shell unless the command first sets it to a literal
+path. Limits: docs/ENFORCEMENT.md, "The team kill guard".
 """
 import getopt
 import json
@@ -54,6 +55,16 @@ REDIR = re.compile(r"(?:&>>?|\d*>>?|\d*<)\s*/dev/null(?![\w./-])|\d*[<>]&(?:\d+-
 # The output file of a plain kill, also dropped. Group 1 is the command up to it.
 KILL_OUT = re.compile(r"((?:^|[;&|(\n])[ \t]*kill[ \t][^;&|()<>\n'\"]*?)\d*>>?[ \t]*[\w./~+-]+")
 ARITH = re.compile(r"\$\(\([\w\s$+*/%=!?:,.-]*\)\)")     # $((n + 1)), without < > & | and parentheses
+HIDE = {ord(c): 0xE000 + ord(c) for c in "()"}      # parentheses that shlex is not to split at; SHOWN gives them back
+# Variables that no plain assignment sets: the shell's own ($_, $1, BASH_REMATCH) and those of read, mapfile, getopts.
+NOT_LITERAL = re.compile(r"\d+|_|BASH_\w+|REPLY|MAPFILE|OPTARG")
+NAMEREF = re.compile(r"\b(?:declare|typeset|local)\s+(?:[-+]\w+\s+)*-\w*n")     # declare -n X=Y: $X is the value of Y
+# Text before an assignment that can keep it from running in this shell: a subshell, group, substitution, a compound
+# command, or a pipe, && or || that the line continues.
+NOT_SEQ = re.compile(r"[(){}`]|[|&]\s*$|(?<![\w-])(?:if|then|elif|else|while|until|do|case|for|select|function|coproc)"
+                     r"(?![\w-])")
+# A pipe (not || or >|) anywhere before: what follows may read it, also inside ( ), { } or a loop.
+PIPED = r"(?<![|>])\|(?!\|).*"
 
 BY_PID = "stop your own process by the pid you recorded when you started it, as a number: kill 12345"
 ALONE = ("run the kill as a plain command of its own, with a literal pid; if the word is only text, put it in a file "
@@ -148,9 +159,17 @@ def views(text, q=""):
     return "".join(clean), subs
 
 
+def arith(m):
+    """$((...)) as a word of its own is read as 0. Glued to other text it leaves the word unreadable: 4$((2)) is 42."""
+    edge = ("", " ", "\t", "\r", *OPS)
+    if m.string[m.start() - 1:m.start()] in edge and m.string[m.end():m.end() + 1] in edge:
+        return "0"
+    return re.sub(r"\s", "", m.group(0)).translate(HIDE)
+
+
 def commands(clean):
     """The simple commands of the text as word lists, split at newlines and ; & | ( )."""
-    clean, n = ARITH.sub("0", REDIR.sub(" ", clean)), 1
+    clean, n = ARITH.sub(arith, REDIR.sub(" ", clean)), 1
     while n:
         clean, n = KILL_OUT.subn(r"\1 ", clean)
     clean = re.sub(r"&(>>?)", r" \1", clean)       # &> is no separator
@@ -291,7 +310,7 @@ def check_kill(args, xargs):
         if re.fullmatch(r"-\d+|0+", a):
             raise Refuse(f"`kill` of a process group ({a})", BY_PID)
         if not re.fullmatch(r"[0-9]+", a):
-            raise Refuse(f"`kill` with the target {a!r}, which is not a literal pid",
+            raise Refuse(f"`kill` with the target {a.translate(SHOWN)!r}, which is not a literal pid",
                          "find the pid first, then call kill with the number in a second command: kill 12345")
         if int(a) == 1 or int(a) > 4194304:     # the kernel's highest pid; 4294967295 wraps to -1, every process
             raise Refuse(f"`kill` of pid {int(a)}", BY_PID)
@@ -322,7 +341,7 @@ def check_tmux(args, xargs, clean):
     team = team_socket()
     for o, v in sockets:
         if not PLAIN.fullmatch(v) or (o == "-L" and "/" in v) or (o == "-S" and not v.startswith("/")):
-            raise Refuse(f"`tmux {verbs[0]}` on a socket that is not literal ({v})", SOCKET)
+            raise Refuse(f"`tmux {verbs[0]}` on a socket that is not literal ({v.translate(SHOWN)})", SOCKET)
         if o == "-L" and "TMUX_TMPDIR" in clean:
             raise Refuse(f"`tmux {verbs[0]}` with -L beside TMUX_TMPDIR, which moves the socket",
                          "name the socket by its path: tmux -S <path> kill-server")
@@ -332,22 +351,48 @@ def check_tmux(args, xargs, clean):
                          "the team as a whole is stopped with bin/stop-team.sh, one role with bin/retire-role.sh")
 
 
-def plain_variable(word, line, clean):
-    """True for $X or ${X} when the text gives X only literal paths that are no kill, or does not set X and gives it no
-    kill as an argument (line)."""
+def set_before(name, clean):
+    """True when a plain assignment name=value, a command of its own, comes before the first $name and nothing before
+    it can keep it from running in this shell (NOT_SEQ)."""
+    m = re.search(rf"(?<![^;\n])[ \t]*{name}=[^\s;&|()]*[ \t]*(?=$|[;\n]|&&|\|\|)", clean)
+    use = re.search(rf"\$(?:{name}\b|\{{{name}\}})", clean)
+    return bool(m and use and m.end() <= use.start() and not NOT_SEQ.search(clean[:m.start()]))
+
+
+def program_variable(word, line, clean):
+    """How the program name $X or ${X} is judged: "path" when a plain assignment sets X before its use (set_before),
+    "shell" when none does and its value is not known, None when it cannot be read. None also when a value the text
+    gives X is not a literal path of a program that runs or wraps no other, when X stands in the text other than as $X
+    and X=, when X is in NOT_LITERAL or a nameref is declared, and for a "shell" whose arguments (line) name a kill."""
     m = re.fullmatch(r"\$(?:(\w+)|\{(\w+)\})", word)
-    if not m:
-        return False
-    name = m.group(1) or m.group(2)
+    name = m and (m.group(1) or m.group(2))
+    if not name or NOT_LITERAL.fullmatch(name) or NAMEREF.search(clean):
+        return None
     rest = re.sub(rf"\$(?:{name}\b|\{{{name}\}})", "", clean)
-    values = re.findall(rf"(?<!\w){name}=(\S*?)(?=[\s;&|)]|$)", rest)
-    if not values and names_kill(line):
-        return False
-    for v in values:
+    for v in re.findall(rf"(?<!\w){name}=(\S*?)(?=[\s;&|)]|$)", rest):
         v = re.sub(r"^\$(HOME\b|\{HOME\})", "", re.sub(r"""^(["'])(.*)\1$""", r"\2", v))
         if not PLAIN.fullmatch(v) or os.path.basename(v) in RUNS | LATER | FED.keys() | WRAP.keys():
-            return False
-    return not re.search(rf"\b{name}\b(?!=)", rest)
+            return None
+    if re.search(rf"\b{name}\b(?!=)", rest):
+        return None
+    if set_before(name, clean):
+        return "path"
+    return None if names_kill(line) else "shell"
+
+
+def unread(word):
+    """The refusal of a program name that this guard cannot read."""
+    return Refuse(f"a kill in a command that also runs {word!r}, a name this guard cannot read",
+                  "write that command name out, or " + ALONE)
+
+
+def shell_var(clean):
+    """The first program of the text that is a variable judged as a shell (program_variable), else None."""
+    for words in commands(clean):
+        words = unwrap(words)[0]
+        if words and program_variable(words[0], "", clean) == "shell":
+            return words[0]
+    return None
 
 
 def check(words, clean):
@@ -359,9 +404,17 @@ def check(words, clean):
     line = " ".join(args)
     if not base:
         return      # no program: the rest of a word after an unquoted $(...), as in a$(b)/ c
-    if base not in ("[", "[[") and not PLAIN.fullmatch(base) and not plain_variable(words[0], line, clean):
-        raise Refuse(f"a kill in a command that also runs {words[0]!r}, a name this guard cannot read",
-                     "write that command name out, or " + ALONE)
+    if base not in ("[", "[[") and not PLAIN.fullmatch(base):
+        how = program_variable(words[0], line, clean)
+        if how == "shell":      # judged as a shell; after a pipe or under xargs it may read the kill as any program
+            try:
+                check(["sh"] + args, clean)
+            except Refuse:
+                how = None
+            if xargs or re.search(PIPED + re.escape(words[0]) + r"(?!\w)", clean, re.S):
+                how = None
+        if not how:
+            raise unread(words[0])
     if base in BY_NAME or (base == "fuser" and any(re.match(r"-\w*k|--k", a) for a in args)):
         raise Refuse(f"`{base}`{' -k' if base == 'fuser' else ''} picks its targets when it runs, and the team's "
                      "processes can be among them", BY_PID)
@@ -386,9 +439,12 @@ def check(words, clean):
         fed = xargs or "s" in flags or ("c" not in flags and from_stdin(rest))
     if fed:
         raise Refuse(f"a kill in a command that also feeds text to `{base}`", ALONE)
-    if base in ("echo", "printf") and names_kill(line) and any(re.match(r"\d*>", a) for a in args) \
-            and RUNNER.search(clean):
-        raise Refuse("a kill written to a file in a command that also runs a shell", ALONE)
+    if base in ("echo", "printf") and names_kill(line) and any(re.match(r"\d*>", a) for a in args):
+        if RUNNER.search(clean):
+            raise Refuse("a kill written to a file in a command that also runs a shell", ALONE)
+        var = shell_var(clean)
+        if var:
+            raise unread(var)
     if base not in DATA and names_kill(line):
         hit = next((a for a in args if os.path.basename(a) in RUNS), None)
         if hit:
@@ -411,6 +467,9 @@ def judge(text):
             raise Refuse("a kill in a heredoc, in a command that also runs a shell", ALONE)
         if not literal and any(map(names_kill, views(body, "<<")[1])):
             raise Refuse("a kill inside a substitution in a heredoc", ALONE)
+        var = None if message else shell_var(views(rest)[0])
+        if var:
+            raise unread(var)
     clean, subs = views(rest)
     if any(map(names_kill, subs)):
         raise Refuse("a kill inside a command or process substitution", ALONE)

@@ -354,6 +354,38 @@ block "cannot read" '"$TEAM_TMUX_BIN" kill-server'
 block "cannot read" 'x=/usr/bin/tmux; $x kill-server'
 block "as an argument of" 'ADB=/opt/sdk/adb; "$ADB" shell pkill node'
 allow 'ADB=/opt/sdk/adb; "$ADB" kill-server'
+echo "16. a program name in a variable that no plain assignment sets before its use: judged as a shell, or unreadable"
+# Fed the kill on stdin.
+block "cannot read" "echo 'kill $PANE' | \$SH"
+block "cannot read" "printf 'kill $PANE' | \"\$X\""
+block "cannot read" "\$SH <<'E'"$'\n'"kill $PANE"$'\nE'
+block "cannot read" "echo 'kill $PANE' | \$X now"
+block "cannot read" "echo 'kill $PANE' | ( \$X now )"
+block "cannot read" "echo 'kill $PANE' | \$0"
+# Through a file, xargs or -c.
+block "cannot read" "printf 'kill $PANE' > /tmp/x; \$SH /tmp/x"
+block "cannot read" "printf 'kill $PANE' > /tmp/x; \$SH < /tmp/x"
+block "cannot read" "cat > /tmp/x <<'E'"$'\n'"kill $PANE"$'\nE\n$SH /tmp/x'
+block "cannot read" "echo 'kill $PANE' | xargs -0 \$SH -c"
+block "cannot read" "\$SH -c \"\$C\"; C='kill $PANE'"
+# Set, but after the use, in a pipeline or under a condition.
+block "cannot read" "echo 'kill $PANE' | \$SH; SH=/opt/sdk/adb"
+block "cannot read" "SH=/opt/sdk/adb | true; echo 'kill $PANE' | \$SH"
+block "cannot read" "false && SH=/opt/sdk/adb; echo 'kill $PANE' | \$SH"
+# Names that the shell sets, or that read, mapfile or declare -n bind.
+block "cannot read" "echo kill; \$_ $PANE"
+block "cannot read" "set -- \$(cat /tmp/x); \$1 $PANE  # kill"
+block "cannot read" "[[ kill =~ k.* ]]; \$BASH_REMATCH $PANE"
+block "cannot read" "read < /tmp/x; \$REPLY $PANE  # kill"
+block "cannot read" "mapfile < /tmp/x; \${MAPFILE} $PANE  # kill"
+block "cannot read" "declare -n X=Y; \$X $PANE  # kill"
+# $((...)) glued into a word: bash runs kill <PANE>. No leading 0 inside, which $((...)) reads as octal.
+i=1; while [ "${PANE:$i:1}" = 0 ] && [ "$i" -lt $((${#PANE} - 1)) ]; do i=$((i+1)); done
+block "not a literal pid" "kill ${PANE:0:$i}\$((${PANE:$i}))"
+block "not a literal pid" "kill \$((${PANE:0:1}))${PANE:1}"
+allow '"$ADB" devices; kill '"$OTHER"
+allow "ADB=/opt/sdk/adb; echo 'kill $OTHER' | \$ADB shell"
+allow "sleep \$((1 + 1)); kill $OTHER"
 
 if kill -0 "$PANE" && kill -0 "$CHILD" && kill -0 "$OTHER"; then ok "the fixture processes are still running"
 else bad "the fixture processes are still running"; fi
