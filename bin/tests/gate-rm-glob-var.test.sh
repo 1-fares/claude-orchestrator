@@ -52,6 +52,48 @@ allow "git commit -m \"\$(cat <<'EOF'
 docs: don't say rm * (see \"a\"
 EOF
 )\""
+echo "2i. a here-document body opens no quote in the command around it; either reading of a quoted substitution refuses"
+# H is a quoted substitution whose here-document, read by a shell, has an apostrophe in its body. Two of them must
+# not pair up and hide the removal between them. The hook passes a command without rm, unlink or delete in its text
+# before the check runs, so the r''m rows name a path with "rm" in it.
+H="x=\"\$(bash <<'EOF'
+echo it's
+EOF
+)\""
+H2="y${H#x}"
+HS="x=\"\$(sh <<EOF
+echo it's
+EOF
+)\""
+A="x=\"\$(printf %s \$'it\\'s')\""   # ANSI-C quoting, which the nested reading cannot place
+RMTREE="python3 -c \"import glob,shutil; [shutil.rmtree(p) for p in glob.glob('/tmp/zz*')]\""
+PIPE="echo \"import glob,os; [os.remove(p) for p in glob.glob('/tmp/zz*')]\" | python3"
+block "$H; rm -rf /tmp/zz*; $H2"
+block "$H; rm -rf \"\$D\"; $H2"
+block "$H; find /tmp -name 'zz*' -delete; $H2"
+block "$H; $RMTREE; $H2"
+block "$H; sh <<EOF
+rm -rf /tmp/zz*
+EOF
+$H2"
+block "$H
+rm -rf /tmp/zz*
+$H2"
+block "$HS; rm -rf /tmp/zz*; y${HS#x}"
+block "$H; r''m -rf /tmp/rm-old.*"
+block "$H; $RMTREE"
+block "$H; $PIPE"
+block "$A; r''m -rf /tmp/rm-old.*"
+block "$A; $RMTREE"
+block "$A; $PIPE"
+# The nested reading places these quotes without an error and reads the removal as quoted; read as one quoted
+# string, it is not.
+block "$A; rm -rf /tmp/zz*; y=\"\$(echo it\\'s)\""
+# Read as one quoted string, the sed quotes hide the removal; read with nested quotes, it needs the here-document
+# body skipped.
+block "a=\"\$(sed 's/\"//g' x)\"; r''m -f /tmp/rm-old.*; b=\"\$(sed 's/\"//g' y)\"; $H"
+allow "$H; rm -f /tmp/exact.txt; $H2"
+allow "$A; rm -f /tmp/exact.txt"
 echo "2b. quoting the guard cannot parse, and shells fed removal text"
 block "echo \$'it\\'s'; rm -rf /tmp/tmp.*"
 block "echo \$'it\\'s'; rm -f /tmp/literal-but-unparseable"

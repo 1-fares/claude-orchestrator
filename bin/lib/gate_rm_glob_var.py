@@ -44,12 +44,13 @@ except Exception as e:
     sys.exit(3)
 hits = []
 
-def strip_comments(text):
+def strip_comments(text, nested):
     """Drop shell comments the way bash does: `#` starts one only at the start of a word and
     outside quotes. shlex would cut at ANY unquoted `#`, so `rm -rf /tmp/a#*` lost its glob and
     read as a literal path, while bash removes everything the glob matches.
-    Returns (text, subs). Quotes start anew inside a "$(...)" or a "`...`", which shlex does not know:
-    a `"` in there becomes NESTED, and subs holds the text of each one, for scan()."""
+    Returns (text, subs). With nested, quotes start anew inside a "$(...)" or a "`...`", which shlex
+    does not know: a `"` in there becomes NESTED, and subs holds the text of each one, for scan().
+    Without it, a quoted substitution is one quoted string and subs is empty."""
     out, subs, stack, i, n = [], [], [], 0, len(text)
     q, end, depth, start = None, "", 0, 0   # the open quote, or None; the quoted substitution around it
     while i < n:
@@ -62,7 +63,7 @@ def strip_comments(text):
         if stack and c == end and (c == "`" or not (q or depth)):
             if len(stack) == 1: subs.append(text[start:i])   # scan() finds the ones inside it
             q, end, depth, start = stack.pop()
-        elif q == '"' and (c == "`" or two == "$("):
+        elif nested and q == '"' and (c == "`" or two == "$("):
             stack.append((q, end, depth, start))
             if c == "$": out.append(c); i += 1; c = "("
             q, end, depth, start = None, "`" if c == "`" else ")", 0, i + 1
@@ -99,24 +100,28 @@ def segments(text):
     return segs
 
 def heredocs(text):
-    # A heredoc body is data (a file being written) unless a shell reads it.
-    out, pending = [], []
+    # A heredoc body is data (a file being written) unless a shell or an interpreter reads it.
+    # Returns (text, bodies): the text without heredoc bodies and their end lines, and the body of each
+    # heredoc a shell reads, which scan() reads as a script of its own. Left in the text, an apostrophe
+    # in a body opened a quote there, and two such bodies hid what stood between them as quoted text.
+    out, pending, bodies = [], [], []
     for line in text.split("\n"):
         if pending:
-            delim, tabs, keep = pending[0]
+            delim, tabs, body = pending[0]
             if (line.lstrip("\t") if tabs else line) == delim: pending.pop(0)
-            elif keep == "interp": interp_bodies[-1].append(line)
-            elif keep: out.append(line)
+            elif body is not None: body.append(line)
             continue
         out.append(line)
         for m in HEREDOC.finditer(line):
             words = [w for w in re.split(r"[\s;&|(]+", line[:m.start()]) if w and not w.startswith("-")]
             reader = words[-1].rsplit("/", 1)[-1] if words else ""
-            keep = reader in SHELLS
-            if reader in INTERP or re.match(r"^python3?\.[0-9]+$", reader):
-                interp_bodies.append([]); keep = "interp"
-            pending.append((m.group(3), m.group(1) == "-", keep))
-    return "\n".join(out)
+            body = None
+            if reader in SHELLS:
+                body = []; bodies.append(body)
+            elif reader in INTERP or re.match(r"^python3?\.[0-9]+$", reader):
+                body = []; interp_bodies.append(body)
+            pending.append((m.group(3), m.group(1) == "-", body))
+    return "\n".join(out), ["\n".join(b) for b in bodies]
 
 def skip_wrapper(s):
     # s[0] is a wrapper: return s from the command it runs (options, their values, VAR=value,
@@ -151,19 +156,27 @@ def paths(args):
         out.append(a)
     return out
 
-def scan(text, depth=0):
+def scan(text, depth=0, nested=True):
+    # nested: read quotes inside a quoted substitution as bash does (strip_comments). Where that reading
+    # cannot place a quote, the text is read without it, as one quoted string.
     if depth > 4: return
-    text = heredocs(text)
+    text, bodies = heredocs(text)
+    for b in bodies: scan(b, depth, nested)
     for m in re.finditer(r"`([^`]*)`|\$\(([^()]*)\)", text):
-        scan(m.group(1) or m.group(2) or "", depth + 1)
-    try:
-        flat, subs = strip_comments(join_continuations(text))
-        segs = segments(flat)
-    except ValueError:
+        scan(m.group(1) or m.group(2) or "", depth + 1, nested)
+    segs = None
+    for mode in ((True, False) if nested else (False,)):
+        try:
+            flat, subs = strip_comments(join_continuations(text), mode)
+            segs = segments(flat)
+            break
+        except ValueError:
+            pass
+    if segs is None:
         # Unparseable (e.g. $'...' ANSI-C quoting) but bash may still run it: refuse any removal in it.
         if RAW_RM.search(text): hits.append("a command this guard cannot parse that contains rm, unlink or -delete")
         return
-    for s in subs: scan(s, depth + 1)
+    for s in subs: scan(s, depth + 1, nested)
     def unwrap(sg):
         # Leading keywords, VAR=value assignments and wrappers (`sudo bash`, `timeout 5 bash`)
         # are not the command: strip them before asking what the command IS.
@@ -204,7 +217,7 @@ def scan(text, depth=0):
             for k, t in enumerate(s[1:-1], 1):
                 if t == "<<<" and RAW_RM.search(s[k + 1]): hits.append("removal text here-stringed into a shell")
                 if t == "-c" or (t.startswith("-") and not t.startswith("--") and "c" in t):
-                    scan(s[k + 1], depth + 1); break
+                    scan(s[k + 1], depth + 1, nested); break
             continue
         if base in INTERP or re.match(r"^python3?\.[0-9]+$", base):
             for k, t in enumerate(s[1:-1], 1):
@@ -215,7 +228,7 @@ def scan(text, depth=0):
                     break
             continue
         if base == "eval":
-            scan(" ".join(s[1:]), depth + 1); continue
+            scan(" ".join(s[1:]), depth + 1, nested); continue
         if base in REMOVERS:
             bad = [p for p in paths(s[1:]) if DYNAMIC.search(p)]
             if bad: hits.append(f"`{base}` with {bad[0]!r} in the path")
@@ -227,7 +240,11 @@ def scan(text, depth=0):
             if deletes and bad: hits.append(f"`find ... -delete` with {bad[0]!r} in a path or name")
 
 try:
+    # Two readings; a removal either one finds is refused. The nested reading can pair quotes that bash
+    # does not (`$'it\'s'` in a quoted substitution); the plain one ends a quoted substitution at the first
+    # `"` inside it.
     scan(cmd)
+    scan(cmd, nested=False)
     for body in interp_bodies:
         text = "\n".join(body)
         if INTERP_DEL.search(text) and INTERP_DYN.search(text):
