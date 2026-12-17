@@ -15,7 +15,10 @@ case "$input" in *send.py*) ;; *) exit 0 ;; esac
 lib="$(dirname "$0")/../lib/gate_bus_send.py"
 skip() { . "$(dirname "$0")/../lib/hook-py.sh" 2>/dev/null && hook_py_skip_log "bus send gate" "progress and dispatch lines" "$1"; exit 0; }
 # `python3 <missing file>` exits 2, the block code, and an emptied or cut-short lib exits 0: run neither.
-[ "$(tail -n 1 "$lib" 2>/dev/null)" = "# end of ${lib##*/}" ] || skip "${lib##*/} is missing, empty or cut short"
+# The end line is the last line that is not blank, without trailing blanks or CR: a whole lib saved with a
+# blank line after it or with CRLF line ends still runs.
+[ "$(sed 's/[[:space:]]*$//; /^$/d' "$lib" 2>/dev/null | tail -n 1)" = "# end of ${lib##*/}" ] ||
+  skip "${lib##*/} is missing, empty or cut short"
 err="$(printf '%s' "$input" | timeout -k 1 "${GATE_PY_TIMEOUT:-8}" python3 "$lib" 2>&1 >/dev/null)"; rc=$?
 case "$rc" in
   0) exit 0 ;;

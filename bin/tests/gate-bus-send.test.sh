@@ -92,6 +92,17 @@ copy; [ $? = 0 ] && grep -q 'gate_bus_send.py is missing' "$SK" && ok "no lib: a
 copy; [ $? = 0 ] && grep -q 'gate_bus_send.py is missing, empty or cut short' "$SK" && ok "an empty lib: allowed and logged" || bad "empty lib" "$(tail -1 "$SK")"
 head -n 60 "$repo/bin/lib/gate_bus_send.py" > "$C/lib/gate_bus_send.py"; : > "$SK"
 copy; [ $? = 0 ] && grep -q 'gate_bus_send.py is missing, empty or cut short' "$SK" && ok "a cut-short lib: allowed and logged" || bad "cut-short lib" "$(tail -1 "$SK")"
+# A complete lib is not cut short because of how its last line ends.
+progress="$(python3 -c 'import json,sys; print(json.dumps({"tool_name":"Bash","tool_input":{"command":sys.argv[1]}}))' "$S --to orchestrator --text 'status: x'")"
+for c in "blank lines after the end line" "CRLF line ends" "spaces and a tab after the end line"; do
+  case "$c" in
+    b*) { cat "$repo/bin/lib/gate_bus_send.py"; printf '\n \n'; } > "$C/lib/gate_bus_send.py" ;;
+    C*) sed 's/$/\r/' "$repo/bin/lib/gate_bus_send.py" > "$C/lib/gate_bus_send.py" ;;
+    s*) sed '$ s/$/ \t /' "$repo/bin/lib/gate_bus_send.py" > "$C/lib/gate_bus_send.py" ;;
+  esac
+  : > "$SK"; printf '%s' "$progress" | TEAM_ROLE=implementer1 bash "$C/hooks/gate-bus-send.sh" >/dev/null 2>&1; rc=$?
+  [ "$rc" = 2 ] && [ ! -s "$SK" ] && ok "a complete lib with $c: the progress line is refused, nothing logged" || bad "a complete lib with $c" "rc=$rc $(cat "$SK")"
+done
 printf 'import time\ntime.sleep(30)\n# end of gate_bus_send.py\n' > "$C/lib/gate_bus_send.py"
 copy; [ $? = 0 ] && grep -q 'timed out after 1 s' "$SK" && ok "a check past its ceiling: allowed and logged" || bad "timeout" "$(tail -1 "$SK")"
 

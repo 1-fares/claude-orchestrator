@@ -224,6 +224,16 @@ for c in "no lib" "an empty lib" "a cut-short lib"; do
   : > "$SK"; copy 'echo performance'
   [ $? = 0 ] && grep -q '(fail open): gate_rm_glob_var.py is missing, empty or cut short' "$SK" && echo "  ok   $c: allowed and logged" || { echo "  FAIL $c: $(cat "$SK" 2>&1)"; fail=1; }
 done
+# A complete lib is not cut short because of how its last line ends.
+for c in "blank lines after the end line" "CRLF line ends" "spaces and a tab after the end line"; do
+  case "$c" in
+    b*) { cat "$repo/bin/lib/gate_rm_glob_var.py"; printf '\n \n'; } > "$L" ;;
+    C*) sed 's/$/\r/' "$repo/bin/lib/gate_rm_glob_var.py" > "$L" ;;
+    s*) sed '$ s/$/ \t /' "$repo/bin/lib/gate_rm_glob_var.py" > "$L" ;;
+  esac
+  : > "$SK"; copy 'rm -f /tmp/*.x'; rc=$?
+  [ "$rc" = 2 ] && [ ! -s "$SK" ] && echo "  ok   a complete lib with $c: refused, nothing logged" || { echo "  FAIL a complete lib with $c: rc=$rc $(cat "$SK" 2>&1)"; fail=1; }
+done
 printf 'raise RuntimeError("injected")\n# end of gate_rm_glob_var.py\n' > "$L"
 copy 'rm -f /tmp/*.x'
 [ $? = 0 ] && grep -q 'exit 1: RuntimeError: injected' "$SK" && echo "  ok   a crash: allowed and logged" || { echo "  FAIL crash: $(cat "$SK" 2>&1)"; fail=1; }
