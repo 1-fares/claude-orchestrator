@@ -366,8 +366,9 @@ or freeze band (read live, and from the markers of the host-RAM and disk/tmp
 watchdogs). Nothing calls it automatically; it is available for a role or a
 brief's `verify:` line to run before heavy local work, for example
 `bin/gates/heavy-work-gate.sh --label "full suite" && npm test`. With `--restore`,
-or a label naming a restore tool (`pg_restore`, `mongorestore`, `myloader`,
-`mysqlimport`, `mariadb-import`, `impdp`), it also refuses while `/` has
+or a label naming a restore tool (`pg_restore`, `pg-restore`, `pgrestore`,
+`mongorestore`, `mongo-restore`, `mongo_restore`, `myloader`, `mysqlimport`,
+`mariadb-import`, `impdp`), it also refuses while `/` has
 `HWG_RESTORE_MIN_FREE_GB` (default 15) GB or less free: a database restore writes
 several GB at once and can fill `/` while both bands read clear.
 

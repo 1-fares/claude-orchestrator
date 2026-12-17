@@ -73,13 +73,14 @@ fi
 # --- restore free-space floor ---
 # A database restore writes several GB to / at once, and a few in a row can fill it while both bands
 # still read clear. A restore is recognised by --restore, or by a label holding the name of a tool
-# that does nothing else (restore_re below, as a whole word in any case). The word "restore" alone
+# that does nothing else (restore_re below, as a whole word in any case; pg_restore and mongorestore
+# with a hyphen, an underscore or nothing between their two parts). The word "restore" alone
 # says nothing: dotnet restore, git restore and a restored CI cache write no database. A restore
 # through psql or mysql needs the flag. It is refused while / has HWG_RESTORE_MIN_FREE_GB or less
 # available (default 15; an integer 1 to 9999, anything else is the default). An unreadable df
 # refuses too: a restore is the one job that can fill / by itself. Test seam: HWG_ROOT_AVAIL_KB, honoured only with DTW_TEST_SEAMS=1.
 label_lc="$(printf '%s' "$LABEL" | tr '[:upper:]' '[:lower:]')"
-restore_re='(^|[^a-z0-9])(pg_?restore|mongorestore|myloader|mysqlimport|mariadb-import|impdp)([^a-z0-9]|$)'
+restore_re='(^|[^a-z0-9])(pg[-_]?restore|mongo[-_]?restore|myloader|mysqlimport|mariadb-import|impdp)([^a-z0-9]|$)'
 if [[ "$label_lc" =~ $restore_re ]]; then RESTORE=1; fi
 if [ "$RESTORE" = 1 ]; then
   min_gb="${HWG_RESTORE_MIN_FREE_GB:-15}"

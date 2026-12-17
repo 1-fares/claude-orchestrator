@@ -30,13 +30,15 @@ gate $((3*GB)) -- --restore; refused "3G free: refused" 'and / has 3G free'
 gate $((40*GB)) -- --restore; runs "40G free: runs"
 
 echo "2. a restore named by the label"
-for l in "pg_restore of the test dump" "PG_RESTORE -j4" "pgrestore nightly" "/usr/bin/mongorestore --drop" "myloader -d dump" mysqlimport "mariadb-import x.txt" impdp; do
+for l in "pg_restore of the test dump" "PG_RESTORE -j4" "pgrestore nightly" "pg-restore of the test dump" "/usr/bin/mongorestore --drop" \
+    "mongo-restore --drop" "MONGO_RESTORE nightly" "myloader -d dump" mysqlimport "mariadb-import x.txt" impdp; do
   gate $((10*GB)) -- --label "$l"; refused "'$l' at 10G: refused" 'a restore needs more than 15G'
 done
 gate $((16*GB)) -- --label "pg_restore of the test dump"; runs "a restore label at 16G: runs"
 
 echo "3. other heavy work is not affected"
-for l in "jest full suite" "jest restoreMocks run" "prestored fixtures" "dotnet restore" "git restore ." "npm ci (restore cache)" "jest src/restore.test.ts" restore; do
+for l in "jest full suite" "jest restoreMocks run" "prestored fixtures" "dotnet restore" "git restore ." "npm ci (restore cache)" "jest src/restore.test.ts" restore \
+    "pgrestored fixtures" "mongo restore notes"; do
   gate $((1*GB)) -- --label "$l"; runs "'$l' at 1G: not refused by the floor"
 done
 gate $((1*GB)) --; runs "no label at 1G: not refused by the floor"
