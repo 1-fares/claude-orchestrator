@@ -822,7 +822,12 @@ path.
 A handoff note is `$TEAM_DIR/handoff/<unit>.md`, written by the role when it stops work on a
 unit it still holds (state, next step, what it waits for, worktree and branch). It is current
 while the role has made no later tool call that names the unit; reads, status lines, bus
-messages, ledger edits and other units' notes do not age it (a command line that also does something else does).
+messages, ledger edits and other units' notes do not age it. A command line is a status line
+or bus message when it runs `status-line.sh`, `bus-send.py`, `bus-inbox.py` or `send.py`, and
+beside them only a `cd`, variable settings, `env -u`, redirections to `/dev/null` or `2>&1`
+and commands that only read or print (`tail`, `head`, `cat`, `echo`, `true`, `printf`, `cut`,
+`wc`, `ls`, `grep`). Anything else on the line ages the note, as does a setting of `PATH`,
+`BASH_ENV`, `IFS`, `LD_*`, `PYTHON*` or another name that changes what runs.
 Roles nearly always hold a unit that waits for a
 review, CI or an answer, so without the notes few dispatches would clear. When notes are
 missing, the bus line names the units and asks for them, and the next dispatch can clear. The

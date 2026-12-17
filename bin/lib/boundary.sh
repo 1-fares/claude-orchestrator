@@ -17,8 +17,9 @@
 #               a re-brief typed into that would be lost
 #   ledger      every unit it owns that is assigned, acked, in-progress, in review, integrating, paused or blocked-on
 #               has a current handoff note $TEAM_DIR/handoff/<UNIT>.md: written no earlier than the role's last tool
-#               call naming the unit (reads, status lines, bus messages, ledger edits and handoff notes aside;
-#               bin/lib/role_state.py handoff_status). Roles nearly always hold a unit that waits for a review, CI, a push or an answer, so
+#               call naming the unit (reads, status lines, bus messages, ledger edits and handoff notes aside; a
+#               command line that does anything else beside a status line or bus message is work; bin/lib/role_state.py
+#               handoff_status, _only_reports). Roles nearly always hold a unit that waits for a review, CI, a push or an answer, so
 #               without the note no role would ever be at a boundary. --dispatched-unit <UNIT> (bin/dispatch.sh) leaves
 #               out the unit being dispatched while no tool call of the role's whole transcript names it, reads and
 #               status lines included (role_state.py ever_named): the orchestrator writes that ledger entry before it

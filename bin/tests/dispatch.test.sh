@@ -143,6 +143,32 @@ cd /w && git commit -am 'U9: other approach' && /e/bin/status-line.sh 'U9: rewor
 /e/bin/status-line.sh "U9: $(git commit -qam U9 && echo done)"
 /e/bin/status-line.sh start # it's begun<NL>git commit -am 'U9'
 /e/bin/status-line.sh $'it\'s' && make U9 #'
+PATH=/x/bin:$PATH /e/bin/status-line.sh 'U9: pushed'
+BASH_ENV=/x/e.sh bash /e/bin/status-line.sh 'U9: pushed'
+ENV=/x/e.sh /e/bin/status-line.sh 'U9: pushed'
+IFS=/ /e/bin/status-line.sh 'U9: pushed'
+LD_PRELOAD=/x/l.so /e/bin/status-line.sh 'U9: pushed'
+PYTHONPATH=/x python3 /e/bin/bus-send.py --to orchestrator --text 'done: U9'
+export PYTHONSTARTUP=/x/s.py; python3 /e/bin/bus-send.py --to orchestrator --text 'done: U9'
+env PATH=/x/bin /e/bin/status-line.sh 'U9: pushed'
+env -S 'git commit -am U9' /e/bin/status-line.sh 'U9: pushed'
+ORCH_HOME=/x; $ORCH_HOME/bin/status-line.sh 'U9: pushed'
+/e/bin/status-line.sh 'U9: pushed'; grep --pre=sh U9 /x/f
+/e/bin/status-line.sh 'U9: pushed'; grep '--filter=x' U9 /x/f
+/e/bin/status-line.sh 'U9: pushed'; grep $F U9 /x/f
+/e/bin/status-line.sh 'U9: pushed'; grep U9 *
+/e/bin/status-line.sh 'U9: pushed'; printf -v PATH /x/bin
+/e/bin/status-line.sh 'U9: pushed' > /x/U9.out
+/e/bin/status-line.sh 'U9: pushed' >> /x/U9.log 2>&1
+/e/bin/status-line.sh 'U9: pushed' >/dev/null2
+/e/bin/status-line.sh 'U9: pushed' 2>/dev/./null
+/e/bin/status-line.sh 'U9: pushed' &>/dev/null.U9
+/e/bin/status-line.sh 'U9: pushed' &&<NL>cd /x
+/e/bin/status-line.sh 'U9: pushed' ||<NL>true
+/e/bin/status-line.sh 'U9: pushed' |<NL>tail -1
+/e/bin/status-line.sh 'U9: pushed' &<NL>echo started
+(cd /x && /e/bin/status-line.sh 'U9: pushed')
+cat <<'END' > /x/U9.md<NL>x<NL>END<NL>/e/bin/status-line.sh 'U9: pushed'
 WORK
 while IFS= read -r c; do
   o="$(aged Bash "$(cmdjson "$c")")"
@@ -150,6 +176,19 @@ while IFS= read -r c; do
 done <<'REPORT'
 cd /w && /e/bin/status-line.sh 'U9: pushed; waits for review && CI' 2>&1
 $ORCH_HOME/bin/status-line.sh "U9: pushed (2 files)"; python3 /e/bin/bus-send.py --to orchestrator \<NL> --text "done: U9"
+cd "${TEAM_DIR}/status" && $ORCH_HOME/bin/status-line.sh 'U9: pushed'
+TEAM_ROLE=impl2 $ORCH_HOME/bin/status-line.sh 'U9: pushed'
+export TEAM_ROLE=impl2; /e/bin/status-line.sh 'U9: pushed'
+env -u TMUX python3 /e/bin/bus-send.py --to orchestrator --text 'done: U9'
+env -u TMUX --unset=STATUS_LINE_DIR TEAM_ROLE=impl2 /e/bin/status-line.sh 'U9: pushed'
+"${ORCH_HOME}/bin/status-line.sh" 'U9: pushed'
+python3 ${ORCH_HOME}/bin/bus-send.py --to orchestrator --text 'done: U9' | tail -n 5
+/e/bin/status-line.sh 'U9: pushed' 2>&1 | head -3
+/e/bin/status-line.sh 'U9: pushed'; echo "rc=$?"
+/e/bin/status-line.sh 'U9: pushed' >/dev/null 2>&1; true
+python3 /e/bin/bus-inbox.py status impl2 | grep -c U9
+ls $TEAM_DIR/handoff; cat $TEAM_DIR/status/impl2.log | cut -c1-80 | wc -l; /e/bin/status-line.sh 'U9: pushed'
+printf '%s\n' 'U9: pushed' && python3 /e/bin/bus-send.py --to orchestrator --text 'done: U9'
 REPORT
 o="$(aged Write "{\"file_path\": \"$T/team/handoff/U7.md\", \"content\": \"state: waits for U9\"}")"
 [[ "$o" != *"fail ledger"* ]] && ok "the note of another unit that names this one does not age its note" || bad "another unit's note counted as work" "$o"

@@ -142,26 +142,160 @@ def holding(u):
 # Tool calls that do not make a handoff note out of date: reads, and calls that only report or file what was done
 # (a status line, a bus message, the bus reader, a ledger edit, a handoff note). A role writes its note, then reports.
 READ_ONLY_TOOLS = ("Read", "Grep", "Glob")
-RE_REPORT_CMD = re.compile(r"\s*((bash|python3)\s+)?([^\s=]*/)?(status-line\.sh|bus-send\.py|bus-inbox\.py|send\.py)(\s|$)")
-RE_QUOTED = re.compile(r"""'[^']*'|"(?:[^"\\$`]|\\.|\$(?![({]))*\"""", re.S)     # a quoted text that runs no command
 BUS_SKILLS = ("is", "inter-session")
+# A Bash call is a report when it runs one of these scripts (a path ending in the name, or the bare name) and beside
+# them nothing but cd, settings and commands that only read or print (_only_reports).
+REPORT_SCRIPTS = ("status-line.sh", "bus-send.py", "bus-inbox.py", "send.py")
+BESIDE_REPORTS = ("cd", "tail", "head", "cat", "echo", "true", "printf", "cut", "wc", "ls", "grep")
+# A setting of one of these names changes what a command runs (PATH, BASH_ENV, LD_PRELOAD, PYTHONPATH, HOME for
+# Python's user site, ORCH_HOME for the engine's scripts) or how bash reads what follows (IFS, SHELLOPTS): it is work.
+RE_RUN_SETTING = re.compile(r"\w*(PATH|HOME|ENV)|BASH\w*|SHELLOPTS|IFS|GLOBIGNORE|PS4|LD_\w*|PYTHON\w*|GCONV\w*|"
+                            r"GLIBC_TUNABLES")
+_WORD_END = r"(?![^ \t\n;&|<>()])"
+# One token of a shell text, as bash splits it. No token matches a substitution, a subshell or group, a brace, a
+# here-document or other input redirection, an output redirection other than to /dev/null or a dup to 1 or 2, a
+# comment, an escape, ANSI-C quoting or a ${...} other than ${NAME}.
+_TOKEN = re.compile(
+    r"(?P<blank>[ \t]+)"
+    r"|(?P<op>&&|\|\||\|&|;|\||&(?!>)|\n)"
+    r"|(?P<redir>(?:&|\d*)>>?(?:&[12]|[ \t]*/dev/null)" + _WORD_END + ")"
+    r"|'(?P<sq>[^']*)'"
+    r'|"(?P<dq>(?:[^"\\$`]|\\[^\n]|\$\{[A-Za-z_]\w*\}|\$(?:[A-Za-z_]\w*|[?#]))*)"'
+    r"|\$(?:\{(?P<var>[A-Za-z_]\w*)\}|(?P<var2>[A-Za-z_]\w*|[?#]))"
+    r"|(?P<lit>[^ \t\n;&|<>()'\"\\$`#{}]+)")
+_DQ_PART = re.compile(r"\\(?P<esc>[$`\"\\])|\$(?:\{(?P<var>[A-Za-z_]\w*)\}|(?P<var2>[A-Za-z_]\w*|[?#]))|(?P<lit>[^\\$]+|\\)")
 
 
 def handoff_path(team_dir, unit):
     return os.path.join(team_dir, "handoff", unit + ".md")
 
 
-def _only_reports(cmd):
-    """True when every command of a shell text is a report (RE_REPORT_CMD), after a leading `cd` or none. A text with
-    anything left outside the quotes that could hide a command or write a file (a substitution, a subshell, a
-    here-document, a redirection, a comment, an escape) is not split, so it counts as work."""
-    bare = re.sub(r"\\\n|2>&1|[12&]?>\s?/dev/null", " ", RE_QUOTED.sub("_", cmd))
-    if re.search(r"""['"`\\<>()#]|\$(?!\w)|\$_""", bare):
+def _commands(cmd):
+    """The simple commands of a shell text, each a list of words, each word a list of parts (kind, text, quoted) with
+    kind "lit" or "var". A backslash-newline is read as a space (bash continues the line). None when the text holds
+    something _TOKEN does not read, or a newline right after || && | |& or & (bash reads on into the next line)."""
+    cmd = cmd.replace("\\\n", " ")
+    out, words, word, pos = [], [], None, 0
+    while pos < len(cmd):
+        m = _TOKEN.match(cmd, pos)
+        if not m:
+            return None
+        pos, kind = m.end(), m.lastgroup
+        if kind in ("blank", "op", "redir"):
+            fd = re.match(r"\d*", m.group()).group() if kind == "redir" else ""
+            if fd and word is not None:
+                word.append(("lit", fd, False))   # digits inside a word are part of it, not the fd of the redirection
+            if word is not None:
+                words.append(word)
+                word = None
+            if kind == "op":
+                if m.group("op") in ("&&", "||", "|", "|&", "&") and re.match(r"[ \t]*\n", cmd[pos:]):
+                    return None
+                if words:
+                    out.append(words)
+                words = []
+            continue
+        word = [] if word is None else word
+        if kind == "sq":
+            word.append(("lit", m.group("sq"), True))
+        elif kind == "dq":
+            for d in _DQ_PART.finditer(m.group("dq")):
+                v = d.group("var") or d.group("var2")
+                word.append(("var", v, True) if v else ("lit", d.group("esc") or d.group("lit"), True))
+        elif kind in ("var", "var2"):
+            word.append(("var", m.group(kind), False))
+        else:
+            word.append(("lit", m.group("lit"), False))
+    if word is not None:
+        words.append(word)
+    if words:
+        out.append(words)
+    return out
+
+
+def _lit(word):
+    """The text of a word that bash takes as written (no expansion, no unquoted glob character), else None."""
+    if any(k == "var" or (not q and re.search(r"[*?[]", t)) for k, t, q in word):
+        return None
+    return "".join(t for _, t, _ in word)
+
+
+def _is_report_script(word):
+    """True for a word that names a REPORT_SCRIPTS script: the bare name, or a path ending in /<name> (a variable may
+    stand for the directories, as in $ORCH_HOME/bin/status-line.sh)."""
+    if not word or word[-1][0] != "lit":
         return False
-    cmds = [c for c in re.split(r"[;|&\n]", bare) if c.strip()]
-    if len(cmds) > 1 and re.match(r"\s*cd\s", cmds[0]):
-        cmds = cmds[1:]
-    return bool(cmds) and all(RE_REPORT_CMD.match(c) for c in cmds)
+    t = "".join(("$" + t) if k == "var" else t for k, t, _ in word)
+    return any(t == n or t.endswith("/" + n) for n in REPORT_SCRIPTS)
+
+
+def _setting(word):
+    """The name a NAME=value or NAME+=value word sets, else None."""
+    m = re.match(r"([A-Za-z_]\w*)\+?=", word[0][1]) if word and word[0][0] == "lit" and not word[0][2] else None
+    return m.group(1) if m else None
+
+
+def _drop_settings(words):
+    """The command words after the settings in front of them (NAME=value; env with -u NAME, --unset=NAME and
+    NAME=value); [] for an export of settings or names. None when a setting names RE_RUN_SETTING, or export or env
+    has another option."""
+    while words and _setting(words[0]):
+        if RE_RUN_SETTING.fullmatch(_setting(words[0])):
+            return None
+        words = words[1:]
+    head = _lit(words[0]) if words else None
+    if head == "export":
+        names = [_setting(w) or _lit(w) or "" for w in words[1:]]
+        return [] if all(re.fullmatch(r"[A-Za-z_]\w*", n) and not RE_RUN_SETTING.fullmatch(n) for n in names) else None
+    if head == "env":
+        words = words[1:]
+        while words and (_lit(words[0]) or "").startswith("-"):
+            o = _lit(words[0])
+            if o in ("-u", "--unset") and len(words) > 1 and _lit(words[1]) is not None:
+                words = words[2:]
+            elif re.fullmatch(r"-u\S+|--unset=\S+", o):
+                words = words[1:]
+            else:
+                return None
+        while words and _setting(words[0]):
+            if RE_RUN_SETTING.fullmatch(_setting(words[0])):
+                return None
+            words = words[1:]
+    return words
+
+
+def _beside_ok(name, args):
+    """True when a BESIDE_REPORTS command with these arguments only reads and prints. grep may be ugrep, whose long
+    options (--filter, --pager) run programs, and an expansion or a glob can turn into one. printf -v sets a
+    variable, PATH among them ($? and $# are numbers)."""
+    if name == "grep":
+        return all(_lit(a) is not None and not _lit(a).startswith("--") for a in args)
+    if name == "printf" and args:
+        f = _lit([("lit", "0", True) if k == "var" and t in "?#" else (k, t, q) for k, t, q in args[0]])
+        return f is not None and not f.startswith("-v")
+    return True
+
+
+def _only_reports(cmd):
+    """True when a shell text runs at least one report script (_is_report_script: as the command, or through bash or
+    python3) and otherwise only settings (_drop_settings) and BESIDE_REPORTS commands (_beside_ok). Anything else,
+    and any text _commands cannot read, counts as work."""
+    cmds = _commands(cmd)
+    if cmds is None:
+        return False
+    reports = 0
+    for words in cmds:
+        words = _drop_settings(words)
+        if words is None:
+            return False
+        if not words:
+            continue
+        name = _lit(words[0])
+        if _is_report_script(words[1] if name in ("bash", "python3") and len(words) > 1 else words[0]):
+            reports += 1
+        elif name not in BESIDE_REPORTS or not _beside_ok(name, words[1:]):
+            return False
+    return reports > 0
 
 
 def _reports_only(name, inp, team_dir):
