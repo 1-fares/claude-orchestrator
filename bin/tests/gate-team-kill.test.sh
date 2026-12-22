@@ -238,6 +238,22 @@ allow "v=$Q; tmux -L mytest kill-server; w=$Q"
 allow "v=$Q"$'\ngrep -c kill f'
 allow 'echo "$(date +"%F (%T)")"; grep kill "$(ls "a b")"'
 allow 'echo "${x:-none} ${y//\"/} it'"'"'s"; grep kill f'
+echo "7c. a kill only in quoted text of a substitution: the substitution's command is judged as if it ran on its own"
+block "that \`bash\` runs" "echo \"\$(bash -c 'kill $PANE')\""
+block "that \`eval\` runs" "echo \"\$(eval 'pkill node')\""
+block "that \`sh\` runs" "x=\`sh -c 'pkill node'\`"
+block "that \`ssh\` runs" "out=\"\$(ssh localhost 'pkill node')\"; echo \"\$out\""
+block "feeds text to \`bash\`" "x=\"\$(echo 'pkill node' | bash)\""
+block "that \`bash\` runs" "if [ -n \"\$(bash -c 'fuser -k 3000/tcp')\" ]; then echo y; fi"
+block "that \`bash\` runs" "r=\"\$(timeout 5 bash -c 'tmux kill-server' 2>&1)\""
+block "that \`bash\` runs" "cat <(bash -c 'killall node')"
+block "that \`bash\` runs" "echo \"\$(echo \"\$(bash -c 'pkill node')\")\""
+block "that \`bash\` runs" $'cat > /tmp/n.md <<E\n$(bash -c \'pkill node\')\nE'
+allow "n=\"\$(grep -c 'pkill' f)\"; echo \"\$n\""
+allow "x=\$(git log --oneline --grep='kill')"
+allow "echo \"\$(sed -n '/kill/p' f)\""
+allow "y=\`grep -n 'tmux kill-server' docs/x.md\`"
+allow $'cat > /tmp/n.md <<E\n$(grep -c \'pkill\' f) lines\nE'
 echo "8. the words as text"
 allow 'echo "do not kill the server"'
 allow 'echo kill 1; printf "%s\n" "pkill node"'

@@ -114,11 +114,12 @@ def split_heredocs(text):
 
 
 def views(text, q=""):
-    """(clean, subs). clean: the text for shlex, without comments and line continuations; quoted operators, and quotes
-    inside a "$(...)", are replaced by a private character, so that shlex does not read them. subs: the text of every
-    $(...), <(...), >(...) and `...`, single-quoted and escaped characters blanked. Quotes start anew in each, as in
-    bash. q="<<": the text is a heredoc body, where quotes count only inside a substitution."""
-    clean, live, subs, stack, i = [], [], [], [], 0
+    """(clean, subs, raws). clean: the text for shlex, without comments and line continuations; quoted operators, and
+    quotes inside a "$(...)", are replaced by a private character, so that shlex does not read them. subs: the text of
+    every $(...), <(...), >(...) and `...`, single-quoted and escaped characters blanked. raws: the command inside each of
+    them as written, for judge() to read as a command of its own. Quotes start anew in each, as in bash. q="<<": the text
+    is a heredoc body, where quotes count only inside a substitution."""
+    clean, live, raw, subs, raws, stack, i = [], [], [], [], [], [], 0
     end, depth, inner, word = "", 0, False, True      # inner: inside a "$(...)"; word: a new word may start here
     while i < len(text):
         c, two, n = text[i], text[i:i + 2], 1
@@ -126,6 +127,7 @@ def views(text, q=""):
             if two[1] != "\n":
                 clean.append(chr(0xE000 + ord(two[1])) if two[1] in OPS else two)
                 live.append(" ")
+                raw.append(two)
                 word = False
             i += 2
             continue
@@ -136,6 +138,7 @@ def views(text, q=""):
             raise ValueError("a quote in a quoted ${...}")
         if c == end and (c == "`" or not (q or depth)):
             subs.append("".join(live[stack[-1][-1]:]))
+            raws.append("".join(raw[stack[-1][-1]:])[1 if c == "`" else 2:])     # without the opening `, $( or <(
             if q or (c == ")" and CASE.search(subs[-1])):
                 raise ValueError("an open quote or a case statement in a substitution")
             q, end, depth, inner, word = *stack.pop()[:4], False
@@ -153,10 +156,11 @@ def views(text, q=""):
         for c in text[i:i + n]:
             clean.append(chr(0xE000 + ord(c)) if c in OPS and (q or inner) or c in "'\"" and inner else c)
             live.append(" " if q == "'" else c)
+            raw.append(c)
         i += n
     if stack:
         raise ValueError("a substitution without its end")
-    return "".join(clean), subs
+    return "".join(clean), subs, raws
 
 
 def arith(m):
@@ -451,6 +455,14 @@ def check(words, clean):
             raise Refuse(f"`{hit}` as an argument of `{base}`, which may run it", ALONE)
 
 
+def judge_inside(raws):
+    """A kill that a substitution names only in quoted text, as in "$(bash -c 'kill 123')": its command is judged as if
+    it ran on its own, so the rules for bash -c, eval, ssh and a pipe into a shell apply inside it too."""
+    for text in raws:
+        if names_kill(text):
+            judge(text)
+
+
 def judge(text):
     """Raise Refuse unless every kill named in the command text is shown harmless."""
     rest, docs = split_heredocs(text)
@@ -465,14 +477,18 @@ def judge(text):
         if RUNNER.search(" ".join(own) + " " + after) or after.rstrip()[-1:] in ("\\", "|") \
                 or (RUNNER.search(rest) and not message):
             raise Refuse("a kill in a heredoc, in a command that also runs a shell", ALONE)
-        if not literal and any(map(names_kill, views(body, "<<")[1])):
-            raise Refuse("a kill inside a substitution in a heredoc", ALONE)
+        if not literal:
+            _, subs, raws = views(body, "<<")
+            if any(map(names_kill, subs)):
+                raise Refuse("a kill inside a substitution in a heredoc", ALONE)
+            judge_inside(raws)
         var = None if message else shell_var(views(rest)[0])
         if var:
             raise unread(var)
-    clean, subs = views(rest)
+    clean, subs, raws = views(rest)
     if any(map(names_kill, subs)):
         raise Refuse("a kill inside a command or process substitution", ALONE)
+    judge_inside(raws)
     for words in commands(clean):
         check(words, clean)
 
